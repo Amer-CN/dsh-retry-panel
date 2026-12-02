@@ -544,12 +544,12 @@ await test('extractToolResultId：兼容 message 层与 content 分片的 callId
   assert.equal(extractToolResultId(undefined), undefined)
 })
 
-await test('buildContinueMessage：user 角色 + text part + user source', () => {
+await test('buildContinueMessage：user 角色 + text part + auto-retry source', () => {
   const message = buildContinueMessage('继续')
   assert.equal(message.role, 'user')
   assert.equal(message.content[0].type, 'text')
   assert.equal(message.content[0].text, '继续')
-  assert.equal(message.source.kind, 'user')
+  assert.equal(message.source.kind, 'auto-retry')
   assert.ok(typeof message.id === 'string' && message.id.length > 0)
   assert.equal(contentToText([{ type: 'text', text: '继' }, { type: 'text', text: '续' }]), '继续')
   assert.equal(contentToText('继续'), '继续')
@@ -667,6 +667,17 @@ await test('auto-continue：人工消息取消待发；自身「继续」回显�
   )
   await sleep(300)
   assert.equal(agent.followups.length, 0, '人工消息后取消待发')
+})
+
+await test('auto-continue：auto-retry 来源消息不取消待发', async () => {
+  const { agent, emit } = await setupAutoContinue({ continueDelaySec: 0 })
+  emit({ id: agent.id }, { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'SERVER' } } } })
+  emit(
+    { id: agent.id },
+    { type: 'user/message', data: { source: { kind: 'auto-retry' }, content: [{ type: 'text', text: '继续' }] } },
+  )
+  await sleep(20)
+  assert.equal(agent.followups.length, 1, '插件自己的消息不能触发人工接管')
 })
 
 await test('auto-continue：AUTH 等永久失败不自动继续', async () => {
@@ -789,6 +800,26 @@ await test('历史计数：最近一次 completed 之后重新计数', async () 
   emit({ id: agent.id }, { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'SERVER' } } } })
   await sleep(20)
   assert.equal(agent.followups.length, 1, 'completed 之后应重新允许继续')
+})
+
+await test('历史计数：人工消息重置连续失败计数', () => {
+  const events = [
+    { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'SERVER' } } } },
+    { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'new task' }] } },
+    { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'SERVER' } } } },
+  ]
+  const session = { seq: events.length, snapshotEvents: () => events }
+  assert.equal(countRecentFailures(session, (reason) => reason?.kind === 'error'), 1)
+})
+
+await test('历史计数：auto-retry 来源消息不重置连续失败计数', () => {
+  const events = [
+    { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'SERVER' } } } },
+    { type: 'user/message', data: { source: { kind: 'auto-retry' }, content: [{ type: 'text', text: '继续' }] } },
+    { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'SERVER' } } } },
+  ]
+  const session = { seq: events.length, snapshotEvents: () => events }
+  assert.equal(countRecentFailures(session, (reason) => reason?.kind === 'error'), 2)
 })
 
 await test('历史计数：优先用 snapshotEvents 一次取窗口', () => {
