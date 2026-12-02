@@ -76,6 +76,7 @@ function makeScope(initialSnapshot, options = {}) {
     async mutate(ops, revision) {
       mutateCalls.push({ ops, revision })
       if (options.mutateThrows === true) throw new Error('模拟传输失败')
+      options.onMutate?.(mutateCalls.length)
       return options.mutateResult === undefined ? true : options.mutateResult
     },
     /** 模拟宿主推送一份新快照。 */
@@ -619,6 +620,27 @@ test('provider 应用失败时提示「已保存，但应用失败，请重试�
 
   await saveButton(after).props.onClick()
   assert.equal(applied.length, 2, '第二次保存必须重新应用 provider 策略')
+  renderer.unmount()
+})
+
+test('provider 应用失败后宿主推送快照仍保留重试入口', async () => {
+  let scope
+  scope = makeScope(READY('normal', 1), {
+    onMutate() {
+      scope.push(READY('long', 2))
+    },
+  })
+  const { renderer, tree, applied } = setup(scope, { applyResult: false })
+
+  radioButtons(tree)[1].props.onClick()
+  await saveButton(renderer.render()).props.onClick()
+  const after = renderer.render()
+
+  assert.ok(textOf(after).includes('已保存，但应用失败，请重试'))
+  assert.equal(saveButton(after).props.disabled, false, '宿主推送新快照后仍能再点保存重试')
+
+  await saveButton(after).props.onClick()
+  assert.equal(applied.length, 2, '第二次保存重新应用 provider 策略')
   renderer.unmount()
 })
 

@@ -42,7 +42,7 @@ DSH 自带的 `dsh-llm-retry` 默认只重试 **5 次、总共约 16 秒**（500
 命名空间的顶层 `retryPolicy`。
 
 ```text
-retryableCodes: EMPTY_RESPONSE, RATE_LIMIT, QUOTA, SERVER,
+retryableCodes: EMPTY_RESPONSE, MALFORMED_RESPONSE, RATE_LIMIT, QUOTA, SERVER,
                 TIMEOUT, TRANSPORT, STREAM_CLOSED, PI_AI_ERROR, UNKNOWN
 backoff:        1s 起、60s 封顶、±20% 抖动
 ```
@@ -51,7 +51,7 @@ backoff:        1s 起、60s 封顶、±20% 抖动
 |---|---|---|
 | 普通 | 最多重试 10 次，约 5 分钟 | 日常断流 |
 | 长任务 | 最多重试 40 次，约 35 分钟 | 出门前挂任务 |
-| 死磕 | `mode: normal` + 极大次数预算，长期重试瞬时错误；永久错误仍会停止 | 整晚挂机 |
+| 死磕 | `mode: normal` + 极大次数预算，长期重试瞬时错误；`QUOTA` 等永久错误仍会停止 | 整晚挂机 |
 | 关闭 | `maxRetries: 0` | 想自己控制 |
 
 > 为什么要显式写 `QUOTA`：很多网关把瞬时 429 capacity/tpm 写成
@@ -252,7 +252,7 @@ v0.5.1 按 DSH Design System 的官方几何重做了一遍设置卡，不再是
 
 ## 兼容
 
-- DSH `0.2.2-rc.5`（2026-12-02 离线复检；服务端 47 + 客户端 15 全绿）
+- DSH `0.2.2-rc.5`（2026-12-02 离线复检；服务端 47 + 客户端 16 全绿）
 - 当前 `0.6.6` 修复 `CONTENT_REFUSED` 永久错误分类、`STREAM_CLOSED` 重试、
   死磕档安全性、自动继续来源/人工重置、设置保存副作用与备用模型解析
 - DSH `0.2.2-rc.3`（2026-11-14 复检；设置卡/图标/重试/故障转移/冷恢复均通过）
@@ -309,7 +309,7 @@ npm test
   `settings.section.icon`，渲染设置卡片和导航图标
 - `icon.svg`：插件面板图标（包清单 `icon` 字段）
 - `cordis.patch.yml`：bundle patch，只插入 `auto-retry` 一行
-- `tests/`：不启动 DSH 的离线测试（服务端 47 项、客户端 15 项）
+- `tests/`：不启动 DSH 的离线测试（服务端 47 项、客户端 16 项）
 
 没有构建步骤；`lib/*.js` 就是发布产物。
 

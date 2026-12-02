@@ -200,8 +200,12 @@ await test('PRESETS：四档齐全，字段与等待时长语义正确', () => {
   assert.equal(PRESETS.long.maxRetries, 40)
   assert.equal(PRESETS.always.mode, 'normal', '死磕档用极大 normal 预算，避免永久错误被 always 无限重试')
   assert.equal(PRESETS.always.maxRetries, Number.MAX_SAFE_INTEGER, '死磕档实际上不限次数')
+  assert.ok(!PRESETS.always.retryableCodes.includes('QUOTA'), '死磕档不能无限重试真实额度耗尽')
   for (const id of ['off', 'normal', 'long', 'always']) {
+    assert.ok(PRESETS[id].retryableCodes.includes('MALFORMED_RESPONSE'), `${id} 必须重试可恢复的畸形响应`)
     assert.ok(PRESETS[id].retryableCodes.includes('STREAM_CLOSED'), `${id} 必须重试流中断`)
+  }
+  for (const id of ['off', 'normal', 'long']) {
     assert.ok(PRESETS[id].retryableCodes.includes('QUOTA'), `${id} 必须重试 QUOTA（网关会把瞬时 429 误归类）`)
     assert.ok(PRESETS[id].retryableCodes.includes('PI_AI_ERROR'), `${id} 必须重试 PI_AI_ERROR`)
     assert.ok(PRESETS[id].retryableCodes.includes('RATE_LIMIT'))
@@ -476,21 +480,61 @@ await test('decideTurnAction：成功重置 / 失败继续 / 用户停止不继�
 })
 
 await test('isPermanentFailure：认证/额度/上下文/模型不存在为永久，网络类为临时', () => {
-  assert.equal(isPermanentFailure({ code: 'AUTH' }), true)
-  assert.equal(isPermanentFailure({ code: 'QUOTA' }), true)
-  assert.equal(isPermanentFailure({ code: 'UNKNOWN_MODEL' }), true)
-  assert.equal(isPermanentFailure({ code: 'CONTENT_REFUSED' }), true)
-  assert.equal(isPermanentFailure({ code: 'ACCOUNT_SIGN_IN_REQUIRED' }), true)
-  assert.equal(isPermanentFailure({ code: 'ACCOUNT_TOKEN_INVALID' }), true)
-  assert.equal(isPermanentFailure({ code: 'CLIENT_UPGRADE_REQUIRED' }), true)
-  assert.equal(isPermanentFailure({ code: 'MODEL_UNSUPPORTED' }), true)
-  assert.equal(isPermanentFailure({ code: 'UNSUPPORTED_CONTENT' }), true)
-  assert.equal(isPermanentFailure({ code: 'UNSUPPORTED_REASONING_EFFORT' }), true)
+  const permanentCodes = [
+    'ABORTED',
+    'ACCOUNT_QUOTA',
+    'ACCOUNT_SIGN_IN_REQUIRED',
+    'ACCOUNT_TOKEN_INVALID',
+    'AUTH',
+    'CLIENT_UPGRADE_REQUIRED',
+    'CONTENT_REFUSED',
+    'CONTEXT_WINDOW_EXCEEDED',
+    'DISCOVERY_FAILED',
+    'DISCOVERY_UNSUPPORTED',
+    'DUPLICATE_ADAPTER',
+    'DUPLICATE_DIRECTORY',
+    'DUPLICATE_DISCOVERY',
+    'FILES_API',
+    'IMAGE_OFFLOAD_REQUIRED',
+    'INVALID_ADAPTER',
+    'INVALID_CATALOG',
+    'INVALID_CONFIG',
+    'INVALID_CREDENTIAL',
+    'INVALID_DIRECTORY',
+    'INVALID_DISCOVERY',
+    'INVALID_MODEL_CONTEXT',
+    'INVALID_MODEL_INFO',
+    'INVALID_MODEL_MAX_TOKENS',
+    'INVALID_MODEL_REASONING',
+    'INVALID_PREPARED_CALL',
+    'INVALID_REPLAY_STATE',
+    'INVALID_REQUEST',
+    'INVALID_RESPONSE',
+    'MISSING_CREDENTIAL',
+    'MODEL_SWITCH_COMPACTION_FAILED',
+    'MODEL_UNSUPPORTED',
+    'NO_ADAPTER',
+    'NO_CREDENTIAL_STORE',
+    'NO_DISCOVERY',
+    'QUOTA',
+    'REGISTRATION_DISPOSED',
+    'REQUEST_EXTENSION',
+    'REQUEST_HEADERS',
+    'UNKNOWN_MODEL',
+    'UNSTORABLE_PROVIDER_ID',
+    'UNSUPPORTED_CONTENT',
+    'UNSUPPORTED_OPTION',
+    'UNSUPPORTED_REASONING_EFFORT',
+  ]
+  for (const code of permanentCodes) {
+    assert.equal(isPermanentFailure({ code }), true, `${code} 必须停止自动继续`)
+  }
   assert.equal(isPermanentFailure({ code: 'X', message: 'invalid api key' }), true)
   assert.equal(isPermanentFailure({ code: 'X', message: 'maximum context length exceeded' }), true)
   assert.equal(isPermanentFailure({ code: 'RATE_LIMIT', message: '429 capacity' }), false)
   assert.equal(isPermanentFailure({ code: 'SERVER', message: '502 bad gateway' }), false)
   assert.equal(isPermanentFailure({ code: 'STREAM_CLOSED', message: 'upstream stream ended' }), false)
+  assert.equal(isPermanentFailure({ code: 'MALFORMED_RESPONSE', message: 'bad json' }), false)
   assert.equal(isPermanentFailure({ code: 'X', message: 'socket hang up' }), false)
 })
 

@@ -22,7 +22,7 @@ lib/index.js        Host 侧：Config、retryPolicy 写入、自动继续/看门
 lib/client.js       浏览器侧：设置卡片 + 设置导航图标（lazy-CJS + 纯内联样式）
 icon.svg            插件面板图标（package.json `icon` 字段）
 cordis.patch.yml    bundle patch，只插入 auto-retry 一行
-tests/              离线测试（服务端 47 项 + 客户端 15 项）
+tests/              离线测试（服务端 47 项 + 客户端 16 项）
 assets/             README 截图
 .work/              本地测试/调研产物，已 gitignore，不提交
 ```
@@ -76,7 +76,7 @@ node .work\lab\mock-server.mjs
 
 桌面端是 nightly 通道，客户端更新频繁。每次 DSH 升级后按这套最小核查（约 10 分钟）：
 
-1. `npm test`：服务端 47 + 客户端 15 必须全绿。
+1. `npm test`：服务端 47 + 客户端 16 必须全绿。
 2. 用上面的 devtest 启动 rc.X，跑 `--dump-config`：确认 `- id: auto-retry` 条目、
    config 与 `permissions` 都在，退出码 0。
 3. 打开启动日志里的 `?token=` 地址 → 设置 → 断线重试：卡片能渲染、改档能保存，
@@ -216,13 +216,16 @@ DSH 0.2.2 起插件元数据和设置导航都能带自定义图标，两处走�
 - `CONTENT_REFUSED`、账号/模型能力类错误加入永久错误分类，不再自动继续。
 - `STREAM_CLOSED` 加入请求级 retryableCodes。
 - 「死磕」档从 `mode: always` 改为 `mode: normal` + `Number.MAX_SAFE_INTEGER`：
-  瞬时错误仍长期重试，认证/拒答/上下文等永久错误会停止。
+  瞬时错误仍长期重试，认证/拒答/上下文等永久错误会停止；`QUOTA` 仅保留在
+  normal/long 档以兼容网关误标，死磕档不重试真实额度耗尽。
+- `MALFORMED_RESPONSE` 纳入请求级可重试错误。
 - 自动继续消息 source 改为 `{ kind: 'auto-retry' }`；历史失败计数遇到真实
   `source.kind: 'user'` 消息时清零，插件自身消息不清零。
 - 设置卡只有耐心档位变化或上次 provider 应用失败时才调用 `/api/auto-retry/apply`，
-  避免修改看门狗/延迟时覆盖手工 retryPolicy。
+  避免修改看门狗/延迟时覆盖手工 retryPolicy；`pendingApply` 纳入 dirty 判定，
+  宿主推送快照后仍保留“再点一次保存”的重试入口。
 - 备用模型解析取 `/` 与 `:` 中更早出现的分隔符，支持
   `provider:model/with-slash#effort`。
-- 测试：服务端 47 + 客户端 15，全绿。
+- 测试：服务端 47 + 客户端 16，全绿。
 - 注意：desktop profile 中手工配置的 `llm-deepseek.retryPolicy.mode: always`
   不属于本插件配置；本补丁不会修改 profile，用户如需同样安全性需自行改成 normal 预算。
