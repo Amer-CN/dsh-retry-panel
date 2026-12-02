@@ -24,7 +24,7 @@ const OPTION_TITLES = ['普通', '长任务', '死磕', '关闭']
 const OPTION_DESCS = [
   '最多等 5 分钟，日常断流够用',
   '最多等 35 分钟，出门前选这个',
-  '一直等到成功，整晚挂机选这个',
+  '长期重试瞬时错误，永久错误会停止',
   '不自动重试，断了你自己重发',
 ]
 const CARD_INTRO = '模型限流或网络断开时，DSH 会自动重试，不用你手动发“继续”。'
@@ -34,7 +34,7 @@ const CARD_INTRO = '模型限流或网络断开时，DSH 会自动重试，不�
  * @param {object} react 桩 react，必须提供 createElement / useState / useEffect。
  * @returns {object} factory 返回的 exports（应有 apply / inject）。
  */
-function loadClient(react) {
+function loadClient(react, options = {}) {
   let exportsValue
   const loaded = []
   const window = {
@@ -48,7 +48,7 @@ function loadClient(react) {
       },
     },
   }
-  const context = vm.createContext({ window, console })
+  const context = vm.createContext({ window, console, fetch: options.fetch })
   vm.runInContext(SOURCE, context, { filename: CLIENT_PATH })
 
   assert.equal(loaded.length, 1, '__ModuleLoader__.load 应被调用一次')
@@ -286,7 +286,7 @@ const inputByLabel = (tree, label) => {
 /** 注册 + 挂载一次卡片，返回渲染树和卸载用的 renderer。 */
 function setup(scope, options = {}) {
   const renderer = createRenderer()
-  const client = loadClient(renderer.react)
+  const client = loadClient(renderer.react, options)
   const { ctx, calls } = makeCtx(scope)
   client.apply(ctx)
   assert.equal(calls.registers.length, 2, '应注册设置区块与导航图标')
@@ -531,6 +531,48 @@ test('备用模型：开关与列表写入，未开启时输入禁用', async ()
   const by = Object.fromEntries(scope.mutateCalls[0].ops.map((op) => [op.path[0], op.value]))
   assert.equal(by.failover, true)
   assert.equal(by.fallbacks, 'p2/m2, p3/m3')
+  renderer.unmount()
+})
+
+test('备用模型：冒号 provider 与斜杠模型名完整解析', async () => {
+  const scope = makeScope({
+    status: 'ready',
+    value: { patience: 'normal', failover: true, fallbacks: 'openai:openai/gpt-4o#high' },
+    revision: 5,
+  })
+  const fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      ok: true,
+      groups: [
+        {
+          id: 'openai',
+          name: 'OpenAI',
+          models: [
+            {
+              id: 'openai/gpt-4o',
+              name: 'GPT-4o',
+              reasoning: { efforts: [{ id: 'high', name: 'High' }] },
+            },
+          ],
+        },
+      ],
+    }),
+  })
+  const { renderer } = setup(scope, { fetch })
+  await new Promise((resolve) => setImmediate(resolve))
+
+  const next = renderer.render()
+  const provider = findAll(
+    next,
+    (element) => element.type === 'select' && element.props['aria-label'] === '备用模型 1 供应商',
+  )[0]
+  const model = findAll(
+    next,
+    (element) => element.type === 'select' && element.props['aria-label'] === '备用模型 1 模型',
+  )[0]
+  assert.equal(provider.props.value, 'openai')
+  assert.equal(model.props.value, 'openai/gpt-4o')
   renderer.unmount()
 })
 

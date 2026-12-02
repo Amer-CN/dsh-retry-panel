@@ -43,7 +43,7 @@ DSH 自带的 `dsh-llm-retry` 默认只重试 **5 次、总共约 16 秒**（500
 
 ```text
 retryableCodes: EMPTY_RESPONSE, RATE_LIMIT, QUOTA, SERVER,
-                TIMEOUT, TRANSPORT, PI_AI_ERROR, UNKNOWN
+                TIMEOUT, TRANSPORT, STREAM_CLOSED, PI_AI_ERROR, UNKNOWN
 backoff:        1s 起、60s 封顶、±20% 抖动
 ```
 
@@ -51,7 +51,7 @@ backoff:        1s 起、60s 封顶、±20% 抖动
 |---|---|---|
 | 普通 | 最多重试 10 次，约 5 分钟 | 日常断流 |
 | 长任务 | 最多重试 40 次，约 35 分钟 | 出门前挂任务 |
-| 死磕 | `mode: always`，一直重试到成功 | 整晚挂机 |
+| 死磕 | `mode: normal` + 极大次数预算，长期重试瞬时错误；永久错误仍会停止 | 整晚挂机 |
 | 关闭 | `maxRetries: 0` | 想自己控制 |
 
 > 为什么要显式写 `QUOTA`：很多网关把瞬时 429 capacity/tpm 写成
@@ -71,17 +71,19 @@ backoff:        1s 起、60s 封顶、±20% 抖动
 一轮彻底失败后：
 
 - 等 N 秒（默认 5 秒；连续失败按 2 倍逐步拉长，封顶 10 分钟）
-- 以用户身份发送一条「继续」，开新回合，保留全部上下文
+- 以 `auto-retry` 插件来源发送一条「继续」，开新回合，保留全部上下文
 - 最多连续 N 次（默认 5 次），成功一轮清零
 - **你手动发消息或点停止 → 立刻让位**
 - 只对主智能体生效；子智能体是一次性任务，不自动继续
-- 自己发的「继续」会被识别成回显，不误触发人工接管
+- 自身消息不会误触发人工接管；旧版本遗留的 `user` 来源回显仍按文本兼容识别
 - **跨重启计数**：从持久会话历史倒推连续失败次数，与内存计数取较大值；
-  插件重载 / 宿主重启后上限依然成立，不会靠重启把熔断清零
+  插件重载 / 宿主重启后上限依然成立，不会靠重启把熔断清零；
+  遇到真实用户消息会重新计数
 
 **永久性错误不继续**：`AUTH` / `INVALID_CREDENTIAL` / `QUOTA` /
-`CONTEXT_WINDOW_EXCEEDED` / `INVALID_REQUEST` / `UNKNOWN_MODEL` 等，
-重试也救不回来，直接停下并记日志，避免拿额度空转。
+`CONTENT_WINDOW_EXCEEDED` / `INVALID_REQUEST` / `UNKNOWN_MODEL` /
+`CONTENT_REFUSED` / 账号与模型能力错误等，重试也救不回来，直接停下并记日志，
+避免拿额度空转。
 
 **幂等护栏**：如果失败前最后一次工具调用没有结果（可能崩在 `git push`、
 写文件、发消息的中间），自动继续的文本会附加一句「先确认外部状态再继续，
@@ -185,16 +187,16 @@ dsh plugin --profile desktop add github:Amer-CN/dsh-retry-panel
 
 ## 它是怎么工作的
 
-- **重试策略**：面板保存时先写本插件配置，再 `POST /api/auto-retry/apply`；
-  Host 在独立 HTTP 任务里调用 `settings.mutate`，给 `llm-pi-ai` 的 provider
-  和 `llm-deepseek` 顶层写入 `retryPolicy`。走独立路由是因为在
+- **重试策略**：面板保存时先写本插件配置；只有耐心档位变化或上次 provider 应用失败时，
+  才 `POST /api/auto-retry/apply`。Host 在独立 HTTP 任务里调用 `settings.mutate`，给
+  `llm-pi-ai` 的 provider 和 `llm-deepseek` 顶层写入 `retryPolicy`。走独立路由是因为在
   `settings/document-updated` 里再写另一个条目会撞 `HMR transactions cannot be nested`。
 - **自动继续**：监听 `session/event` 的 `turn/end`：
   - `error` 且非永久 → 排定继续
   - `max-tokens` → 跨轮兜底（同轮阶段优先）
   - `aborted` 且原因是 `hook`（看门狗自己取消）→ 开关打开时排定继续
   - 用户手动停止（`reason.kind === 'user'`）→ 永不自动继续
-  到期后通过 `agent.followup()` 注入一条 `user` 消息，开新回合。
+  到期后通过 `agent.followup()` 注入一条 `auto-retry` 来源消息，开新回合。
 - **同轮续写**：记录 `agent/assistant-stream` 最后一个 `finish` 分片的
   `reason.kind`；`agent/turn-stopping` 时若还是 `max-tokens`，就 `agent.steer()`。
 - **压缩吞轮**：按回合记录「是否有压缩检查点 / assistant 输出 / 工具调用」，
@@ -250,9 +252,10 @@ v0.5.1 按 DSH Design System 的官方几何重做了一遍设置卡，不再是
 
 ## 兼容
 
-- DSH `0.2.2-rc.3`（2026-11-14 复检；升级指南 `v0.2.2-rc.1` 无本插件相关项，
-  设置卡/图标/重试/故障转移/冷恢复均通过，无需改代码；兼容性版本 `0.6.5`）
-- 当前 `0.6.5` 为兼容性 patch release，功能代码与 `0.6.4` 相同
+- DSH `0.2.2-rc.5`（2026-12-02 离线复检；服务端 47 + 客户端 15 全绿）
+- 当前 `0.6.6` 修复 `CONTENT_REFUSED` 永久错误分类、`STREAM_CLOSED` 重试、
+  死磕档安全性、自动继续来源/人工重置、设置保存副作用与备用模型解析
+- DSH `0.2.2-rc.3`（2026-11-14 复检；设置卡/图标/重试/故障转移/冷恢复均通过）
 - DSH `0.2.2-rc.1`（2026-11-07 实测；选型改 `agent.model.select()`、冷读改
   `sessionQuery.readSession()`，旧入口保留回退，见 AGENTS 的 0.6.3）
 - DSH `0.2.1-rc.5`（2026-10-30 实测；设置、事件、路由与模型目录 API 全部未变，
@@ -264,8 +267,8 @@ v0.5.1 按 DSH Design System 的官方几何重做了一遍设置卡，不再是
 
 ## 边界
 
-- 第 1 层只对「临时性」错误重试；`AUTH`、`QUOTA` 等永久错误不会无限重试
-  （「死磕」档本身不限次数，请自行停止）
+- 第 1 层只对「临时性」错误重试；`AUTH`、`QUOTA`、`CONTENT_REFUSED` 等永久错误不会无限重试。
+  「死磕」档使用极大 `normal` 预算，只对显式瞬时错误长期重试
 - 自动继续是「重开一轮」，不是「续写半个回答」；已提交的工具结果和上下文都保留
 - 故障转移需要显式填写备用模型，不会自动枚举全部已配置模型；
   路由健康表只在内存里（重启清空），也没有“请求前预判绕行”
@@ -306,7 +309,7 @@ npm test
   `settings.section.icon`，渲染设置卡片和导航图标
 - `icon.svg`：插件面板图标（包清单 `icon` 字段）
 - `cordis.patch.yml`：bundle patch，只插入 `auto-retry` 一行
-- `tests/`：不启动 DSH 的离线测试（服务端 44 项、客户端 13 项）
+- `tests/`：不启动 DSH 的离线测试（服务端 47 项、客户端 15 项）
 
 没有构建步骤；`lib/*.js` 就是发布产物。
 

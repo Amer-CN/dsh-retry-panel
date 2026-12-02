@@ -888,6 +888,9 @@ await test('parseFallbacks：解析 provider/model、去重并丢弃非法项', 
     { provider: 'p1', model: 'm1', reasoningEffort: 'high' },
     { provider: 'p2', model: 'm2' },
   ])
+  assert.deepEqual(parseFallbacks('openai:openai/gpt-4o#high'), [
+    { provider: 'openai', model: 'openai/gpt-4o', reasoningEffort: 'high' },
+  ])
 })
 
 await test('failover：失败后按顺序切备用模型，成功后重置', async () => {

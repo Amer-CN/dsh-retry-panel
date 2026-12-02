@@ -11,7 +11,7 @@ DeepSeek Harness（DSH）插件：设置里的「断线重试」卡片。
 卡住检测 + 备用模型故障转移 / 推理强度下拉。
 
 - 仓库：https://github.com/Amer-CN/dsh-retry-panel
-- 当前版本：`0.6.5`
+- 当前版本：`0.6.6`
 - License：MIT
 - 无构建步骤：`lib/*.js` 就是发布产物
 
@@ -22,14 +22,14 @@ lib/index.js        Host 侧：Config、retryPolicy 写入、自动继续/看门
 lib/client.js       浏览器侧：设置卡片 + 设置导航图标（lazy-CJS + 纯内联样式）
 icon.svg            插件面板图标（package.json `icon` 字段）
 cordis.patch.yml    bundle patch，只插入 auto-retry 一行
-tests/              离线测试（服务端 44 项 + 客户端 13 项）
+tests/              离线测试（服务端 47 项 + 客户端 15 项）
 assets/             README 截图
 .work/              本地测试/调研产物，已 gitignore，不提交
 ```
 
 ## 环境
 
-- Windows，DSH `0.2.2-rc.3`（桌面端走 nightly 通道，升级频繁；升级后按「DSH 升级复检」跑一遍）
+- Windows，当前安装 DSH `0.2.2-rc.5`（桌面端走 nightly 通道，升级频繁；升级后按「DSH 升级复检」跑一遍）
 - Node.js 24（本机 `D:\Program Files\nodejs\node.exe`）
 - 测试依赖 `@deepseek-ai/schemastery@3.18.5`。不想让 pnpm 联网下载时，可把 junction
   指到任意 3.18.5 副本（例如 `.work\pkg\node_modules\@deepseek-ai\schemastery`）：
@@ -76,7 +76,7 @@ node .work\lab\mock-server.mjs
 
 桌面端是 nightly 通道，客户端更新频繁。每次 DSH 升级后按这套最小核查（约 10 分钟）：
 
-1. `npm test`：服务端 44 + 客户端 13 必须全绿。
+1. `npm test`：服务端 47 + 客户端 15 必须全绿。
 2. 用上面的 devtest 启动 rc.X，跑 `--dump-config`：确认 `- id: auto-retry` 条目、
    config 与 `permissions` 都在，退出码 0。
 3. 打开启动日志里的 `?token=` 地址 → 设置 → 断线重试：卡片能渲染、改档能保存，
@@ -117,7 +117,7 @@ rc.5 → 0.2.2-rc.1 的复检结论：**需要适配**。上游这次不是静�
 `C:\Users\Admin\.dsh\profiles\desktop` 里：
 
 - `package.json` 的 `dsh.profile.bundles` 含 `dsh-auto-retry`
-- 依赖是 `"dsh-auto-retry": "link:F:/AIXM/dsh-auto-retry"`
+- 依赖是 `"dsh-auto-retry": "link:F:/AIXM/DSH-Plugins/dsh-auto-retry"`
 - 改完 `lib/*.js` 后桌面端会热重载；客户端界面按 `F12 → Ctrl+R` 重载
 
 ## 发布
@@ -210,3 +210,19 @@ DSH 0.2.2 起插件元数据和设置导航都能带自定义图标，两处走�
   读取异常一律返回 0，不打断 `turn/end`
 - `maybeFirstInstall()` 增加重入保护，避免 `describe()` 同步广播
   `settings/document-updated` 时重复首装写入
+
+## 0.6.6 安全补丁（2026-12-02）
+
+- `CONTENT_REFUSED`、账号/模型能力类错误加入永久错误分类，不再自动继续。
+- `STREAM_CLOSED` 加入请求级 retryableCodes。
+- 「死磕」档从 `mode: always` 改为 `mode: normal` + `Number.MAX_SAFE_INTEGER`：
+  瞬时错误仍长期重试，认证/拒答/上下文等永久错误会停止。
+- 自动继续消息 source 改为 `{ kind: 'auto-retry' }`；历史失败计数遇到真实
+  `source.kind: 'user'` 消息时清零，插件自身消息不清零。
+- 设置卡只有耐心档位变化或上次 provider 应用失败时才调用 `/api/auto-retry/apply`，
+  避免修改看门狗/延迟时覆盖手工 retryPolicy。
+- 备用模型解析取 `/` 与 `:` 中更早出现的分隔符，支持
+  `provider:model/with-slash#effort`。
+- 测试：服务端 47 + 客户端 15，全绿。
+- 注意：desktop profile 中手工配置的 `llm-deepseek.retryPolicy.mode: always`
+  不属于本插件配置；本补丁不会修改 profile，用户如需同样安全性需自行改成 normal 预算。
