@@ -227,5 +227,5 @@ DSH 0.2.2 起插件元数据和设置导航都能带自定义图标，两处走�
 - 备用模型解析取 `/` 与 `:` 中更早出现的分隔符，支持
   `provider:model/with-slash#effort`。
 - 测试：服务端 47 + 客户端 16，全绿。
-- 注意：desktop profile 中手工配置的 `llm-deepseek.retryPolicy.mode: always`
-  不属于本插件配置；本补丁不会修改 profile，用户如需同样安全性需自行改成 normal 预算。
+- 注意：desktop profile 中手工配置的 `llm-deepseek.retryPolicy` 已于 2026-12-02
+  同步改为 `normal` + 高次数预算 + 显式瞬时错误码，与死磕档安全语义一致。
