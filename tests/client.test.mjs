@@ -503,6 +503,19 @@ test('自动继续控件：保存 11 个字段并 clamp 数字', async () => {
   renderer.unmount()
 })
 
+test('非档位保存：只改自动继续开关时不应用 provider 策略', async () => {
+  const scope = makeScope(READY('normal', 3))
+  const { renderer, tree, applied } = setup(scope)
+
+  inputByLabel(tree, '回合失败后自动发送继续').props.onChange({ target: { checked: false } })
+  await saveButton(renderer.render()).props.onClick()
+
+  assert.equal(scope.mutateCalls.length, 1, '设置本身照常保存')
+  assert.deepEqual(applied, [], '耐心档位没变，不应重写 provider retryPolicy')
+  assert.ok(textOf(renderer.render()).includes('已保存，立即生效'))
+  renderer.unmount()
+})
+
 test('备用模型：开关与列表写入，未开启时输入禁用', async () => {
   const scope = makeScope(READY('normal', 5))
   const { renderer, tree } = setup(scope)
@@ -552,7 +565,7 @@ test('写入抛异常时同样提示「没保存成功，请重试」', async ()
 
 test('provider 应用失败时提示「已保存，但应用失败，请重试」并保留重试机会', async () => {
   const scope = makeScope(READY('normal', 1))
-  const { renderer, tree } = setup(scope, { applyResult: false })
+  const { renderer, tree, applied } = setup(scope, { applyResult: false })
 
   radioButtons(tree)[1].props.onClick()
   await saveButton(renderer.render()).props.onClick()
@@ -561,6 +574,9 @@ test('provider 应用失败时提示「已保存，但应用失败，请重试�
   assert.ok(textOf(after).includes('已保存，但应用失败，请重试'))
   assert.equal(scope.mutateCalls.length, 1, '档位本身先保存成功')
   assert.equal(saveButton(after).props.disabled, false, '还能再点保存重试')
+
+  await saveButton(after).props.onClick()
+  assert.equal(applied.length, 2, '第二次保存必须重新应用 provider 策略')
   renderer.unmount()
 })
 
