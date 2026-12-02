@@ -69,6 +69,25 @@ const flush = () => new Promise((resolve) => setImmediate(resolve))
  */
 function makeFakeSettings(rows, options = {}) {
   const calls = { describe: 0, mutate: [], configure: [] }
+
+  /** 把成功的写入真正落进 rows，避免「写完还是缺」造成假循环。 */
+  function applyOps(ns, ops) {
+    if (!Array.isArray(rows) || options.applyOps === false) return
+    const row = rows.find((entry) => entry && entry.ns === ns)
+    if (!row || !row.value || typeof row.value !== 'object') return
+    for (const op of ops) {
+      if (op?.op !== 'set' || !Array.isArray(op.path) || op.path.length === 0) continue
+      const [root, name, field] = op.path
+      if (root === 'providers' && typeof name === 'string' && field === 'retryPolicy') {
+        row.value.providers ??= {}
+        row.value.providers[name] ??= {}
+        row.value.providers[name].retryPolicy = op.value
+      } else if (root === 'retryPolicy' && name === undefined) {
+        row.value.retryPolicy = op.value
+      }
+    }
+  }
+
   const settings = {
     describe() {
       calls.describe += 1
@@ -79,6 +98,7 @@ function makeFakeSettings(rows, options = {}) {
     async mutate(ns, ops, expectedRevision) {
       calls.mutate.push({ ns, ops, expectedRevision })
       if (options.mutateError) throw options.mutateError
+      applyOps(ns, ops)
     },
     configure(presentation, owner) {
       calls.configure.push({ presentation, owner })
@@ -199,7 +219,7 @@ await test('PRESETS：四档齐全，字段与等待时长语义正确', () => {
   assert.equal(PRESETS.normal.maxRetries, 10)
   assert.equal(PRESETS.long.maxRetries, 40)
   assert.equal(PRESETS.always.mode, 'normal', '死磕档用极大 normal 预算，避免永久错误被 always 无限重试')
-  assert.equal(PRESETS.always.maxRetries, Number.MAX_SAFE_INTEGER, '死磕档实际上不限次数')
+  assert.equal(PRESETS.always.maxRetries, 999, '死磕档必须有可读的有限预算')
   assert.ok(!PRESETS.always.retryableCodes.includes('QUOTA'), '死磕档不能无限重试真实额度耗尽')
   for (const id of ['off', 'normal', 'long', 'always']) {
     assert.ok(PRESETS[id].retryableCodes.includes('MALFORMED_RESPONSE'), `${id} 必须重试可恢复的畸形响应`)
@@ -330,7 +350,7 @@ await test('apply：注册 settings effect/监听，首次安装写入全部 pro
   assert.ok(calls.infos.some((line) => line.includes('patience="long"')), '成功后有 info 日志')
 })
 
-await test('apply：已有任意 retryPolicy 时启动一律不写（尊重手工配置）', async () => {
+await test('apply：只给缺 retryPolicy 的 provider 补策略，不覆盖手工配置', async () => {
   const custom = { mode: 'normal', maxRetries: 2, backoff: { initialDelayMs: 500, maxDelayMs: 5000, jitterRatio: 0 } }
   const rows = llmRow({ mock: {}, other: { retryPolicy: custom } })
   const { settings, calls: settingsCalls } = makeFakeSettings(rows)
@@ -338,10 +358,41 @@ await test('apply：已有任意 retryPolicy 时启动一律不写（尊重手�
 
   await apply(ctx, { patience: 'always' })
 
-  assert.equal(settingsCalls.mutate.length, 0, '已有自定义 retryPolicy 时不能写')
+  assert.equal(settingsCalls.mutate.length, 1, '只补缺策略的 provider')
+  assert.deepEqual(
+    settingsCalls.mutate[0].ops.map((op) => op.path),
+    [['providers', 'mock', 'retryPolicy']],
+    '已配置的 other 不能被动',
+  )
+  assert.deepEqual(settingsCalls.mutate[0].ops[0].value, PRESETS.always)
 })
 
-await test('apply：document-updated 只补首次安装检查，绝不在事件里写 provider', async () => {
+await test('apply：设置更新后新出现的 provider 会被补上策略', async () => {
+  let providers = { mock: {} }
+  const { settings, calls: settingsCalls } = makeFakeSettings(() => llmRow(providers))
+  const { ctx, calls } = makeFakeCtx({ settings })
+
+  await apply(ctx, { patience: 'long' })
+  assert.equal(settingsCalls.mutate.length, 1, '首次补 mock')
+
+  // 模拟首次写入真正落到设置文档，再新增一个 provider。
+  providers = {
+    mock: { retryPolicy: { ...PRESETS.long } },
+    added: {},
+  }
+  calls.listeners.get('settings/document-updated')?.('llm-pi-ai')
+  await new Promise((resolve) => setTimeout(resolve, 100))
+
+  assert.equal(settingsCalls.mutate.length, 2, '新 provider 必须补上')
+  assert.deepEqual(
+    settingsCalls.mutate[1].ops.map((op) => op.path),
+    [['providers', 'added', 'retryPolicy']],
+    '只补新增的那个',
+  )
+  assert.deepEqual(settingsCalls.mutate[1].ops[0].value, PRESETS.long)
+})
+
+await test('apply：document-updated 不在事件里写，延后检查也不重复写', async () => {
   const { settings, calls: settingsCalls } = makeFakeSettings(llmRow({ mock: {}, other: {} }))
   const { ctx, calls } = makeFakeCtx({ settings })
 
@@ -351,12 +402,14 @@ await test('apply：document-updated 只补首次安装检查，绝不在事件�
   const listener = calls.listeners.get('settings/document-updated')
   assert.equal(typeof listener, 'function')
 
-  // 面板保存触发的 provider 写入由浏览器侧完成；Host 在事件里再写会撞
-  // settings 的 HMR 事务（"HMR transactions cannot be nested"），所以这里必须不写。
+  // 事件发生在 settings 的 HMR 事务里，直接 mutate 会撞
+  // "HMR transactions cannot be nested"；所以事件里只能排延后检查。
   listener('auto-retry')
-  listener('llm-pi-ai')
-  await flush()
-  assert.equal(settingsCalls.mutate.length, 1, '事件里不允许再写')
+  assert.equal(settingsCalls.mutate.length, 1, '事件里不允许同步写')
+
+  // 延后检查在事务外跑；策略已齐，不应再写。
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.equal(settingsCalls.mutate.length, 1, '没有缺失时延后检查也不写')
 })
 
 await test('apply：describe 同步广播 document-updated 时不重复首装写入', async () => {

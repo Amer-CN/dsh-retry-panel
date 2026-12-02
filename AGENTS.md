@@ -11,7 +11,7 @@ DeepSeek Harness（DSH）插件：设置里的「断线重试」卡片。
 卡住检测 + 备用模型故障转移 / 推理强度下拉。
 
 - 仓库：https://github.com/Amer-CN/dsh-retry-panel
-- 当前版本：`0.6.6`
+- 当前版本：`0.6.7`
 - License：MIT
 - 无构建步骤：`lib/*.js` 就是发布产物
 
@@ -22,7 +22,7 @@ lib/index.js        Host 侧：Config、retryPolicy 写入、自动继续/看门
 lib/client.js       浏览器侧：设置卡片 + 设置导航图标（lazy-CJS + 纯内联样式）
 icon.svg            插件面板图标（package.json `icon` 字段）
 cordis.patch.yml    bundle patch，只插入 auto-retry 一行
-tests/              离线测试（服务端 47 项 + 客户端 16 项）
+tests/              离线测试（服务端 48 项 + 客户端 16 项）
 assets/             README 截图
 .work/              本地测试/调研产物，已 gitignore，不提交
 ```
@@ -76,7 +76,7 @@ node .work\lab\mock-server.mjs
 
 桌面端是 nightly 通道，客户端更新频繁。每次 DSH 升级后按这套最小核查（约 10 分钟）：
 
-1. `npm test`：服务端 47 + 客户端 16 必须全绿。
+1. `npm test`：服务端 48 + 客户端 16 必须全绿。
 2. 用上面的 devtest 启动 rc.X，跑 `--dump-config`：确认 `- id: auto-retry` 条目、
    config 与 `permissions` 都在，退出码 0。
 3. 打开启动日志里的 `?token=` 地址 → 设置 → 断线重试：卡片能渲染、改档能保存，
@@ -210,6 +210,19 @@ DSH 0.2.2 起插件元数据和设置导航都能带自定义图标，两处走�
   读取异常一律返回 0，不打断 `turn/end`
 - `maybeFirstInstall()` 增加重入保护，避免 `describe()` 同步广播
   `settings/document-updated` 时重复首装写入
+
+## 0.6.7 provider 补缺（2026-12-03）
+
+- `applyMissingPolicies` 从「所有 provider 都缺才写」改成**逐个 provider 补缺**：
+  已有 `retryPolicy` 的一律不动，只给缺的写当前档位。
+- `settings/document-updated` 不再只在首装时检查：事件本身不写（HMR 事务内
+  mutate 会撞 "HMR transactions cannot be nested"），改为延后 50ms 在独立任务里
+  重查；设置期间 `describe()` 同步广播由 `firstInstallRunning` 挡住，避免自激循环。
+- 死磕预算 `Number.MAX_SAFE_INTEGER` → `999`：DSH 重试标签是
+  `node.mode === 'normal' ? maxRetries : '∞'`，normal 模式会原样显示数字，
+  16 位数不可读；999 次按 60s 上限足够挂一晚。
+- 测试：48 + 16。desktop profile 的 14 个 provider 与 `llm-deepseek` 已统一为
+  `normal` / `999` / 显式瞬时错误码（2026-12-03）。
 
 ## 0.6.6 安全补丁（2026-12-02）
 
