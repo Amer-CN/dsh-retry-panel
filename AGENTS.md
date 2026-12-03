@@ -11,7 +11,7 @@ DeepSeek Harness（DSH）插件：设置里的「断线重试」卡片。
 卡住检测 + 备用模型故障转移 / 推理强度下拉。
 
 - 仓库：https://github.com/Amer-CN/dsh-retry-panel
-- 当前版本：`0.6.7`
+- 当前版本：`0.6.8`
 - License：MIT
 - 无构建步骤：`lib/*.js` 就是发布产物
 
@@ -22,7 +22,7 @@ lib/index.js        Host 侧：Config、retryPolicy 写入、自动继续/看门
 lib/client.js       浏览器侧：设置卡片 + 设置导航图标（lazy-CJS + 纯内联样式）
 icon.svg            插件面板图标（package.json `icon` 字段）
 cordis.patch.yml    bundle patch，只插入 auto-retry 一行
-tests/              离线测试（服务端 48 项 + 客户端 16 项）
+tests/              离线测试（服务端 51 + 版本 5 + 客户端 17 项）
 assets/             README 截图
 .work/              本地测试/调研产物，已 gitignore，不提交
 ```
@@ -76,7 +76,7 @@ node .work\lab\mock-server.mjs
 
 桌面端是 nightly 通道，客户端更新频繁。每次 DSH 升级后按这套最小核查（约 10 分钟）：
 
-1. `npm test`：服务端 48 + 客户端 16 必须全绿。
+1. `npm test`：服务端 51 + 版本 5 + 客户端 17 必须全绿。
 2. 用上面的 devtest 启动 rc.X，跑 `--dump-config`：确认 `- id: auto-retry` 条目、
    config 与 `permissions` 都在，退出码 0。
 3. 打开启动日志里的 `?token=` 地址 → 设置 → 断线重试：卡片能渲染、改档能保存，
@@ -140,7 +140,8 @@ rc.5 → 0.2.2-rc.1 的复检结论：**需要适配**。上游这次不是静�
 
 - 运行时依赖只有 `@deepseek-ai/schemastery@3.18.5`，已用根目录 `pnpm-lock.yaml` 固定
 - Bundle Patch 声明 `permissions: { network: true, storage: false }`
-- 网络只用于浏览器同源 `/api/auto-retry/apply` 与 `/api/auto-retry/catalog`
+- 网络只用于浏览器同源 `/api/auto-retry/{apply,catalog,version}`；唯一外部请求是
+  用户点「检查更新」时读取 GitHub 公开 tag 列表（只读、不下载、不安装）。
 - 无生命周期脚本、无文件/凭据访问、无外部服务；详见 `README.md` 和 `SECURITY.md`
 - 修改依赖/权限后跑测试、`--dump-config`，再推默认分支等自动复检
 
@@ -210,6 +211,20 @@ DSH 0.2.2 起插件元数据和设置导航都能带自定义图标，两处走�
   读取异常一律返回 0，不打断 `turn/end`
 - `maybeFirstInstall()` 增加重入保护，避免 `describe()` 同步广播
   `settings/document-updated` 时重复首装写入
+
+## 0.6.8 更新提示（2026-12-03）
+
+- 新增 `GET /api/auto-retry/version`：默认只回本地版本，**不联网**；
+  `?check=1` 才读 GitHub tags（`api.github.com`，失败退 `tags.atom`），
+  6 小时缓存、失败 30 分钟重试，结果只在内存。
+- 新增 `lib/version-core.js`：版本解析/比较/挑最新/atom 解析/缓存判断，
+  纯函数，服务端与测试共用。
+- 设置卡底部显示「当前版本 vX」+「检查更新」按钮；有新版显示
+  `最新 vY · 在插件目录 git pull 后重启 DSH`，**不下载、不安装**。
+- `SECURITY.md` 的边界同步更新：唯一外部网络是只读 tag 列表，且默认不发起。
+- 测试：服务端 51 + 版本 5 + 客户端 17。
+- 说明：`link:` 安装时宿主 Plugins 页不会出现一键更新（宿主只支持 registry
+  或钉死 commit 的 git），所以这里给命令而不是自动安装。
 
 ## 0.6.7 provider 补缺（2026-12-03）
 

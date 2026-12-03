@@ -151,6 +151,19 @@ backoff:        1s 起、60s 封顶、±20% 抖动
 
 保存后立即生效，无需重启。
 
+## 更新提示
+
+设置卡底部显示当前版本，旁边是「检查更新」按钮：
+
+- **默认不联网**：打开设置页只读本地 `package.json` 的版本号；
+- 只有点「检查更新」才请求一次 GitHub 公开 tag 列表，6 小时内复用缓存，
+  失败后 30 分钟再试；
+- GitHub API 失败（403/限流）时自动退回 `tags.atom`；
+- 有新版时显示 `最新 vX · 在插件目录 git pull 后重启 DSH`，
+  **只提示，不下载、不安装**；
+- 用 `link:` 安装时宿主 Plugins 页不会出现一键更新（宿主只支持 registry
+  或钉死 commit 的 git 安装），所以这里给的是命令而不是按钮。
+
 ## 安装
 
 按 DSH 的 bundle 方式安装（**不要**手写裸 `- id:`，那只覆盖已有条目，会报
@@ -241,12 +254,14 @@ v0.5.1 按 DSH Design System 的官方几何重做了一遍设置卡，不再是
 - **运行时依赖**：仅 `@deepseek-ai/schemastery@3.18.5`（Config schema 用），
   `pnpm-lock.yaml` 固定版本与完整性；没有 install/prepare/build/postinstall 生命周期脚本，
   没有原生制品或二进制。
-- **网络**：浏览器端只请求 DSH **同源** 的两个路由
-  `POST /api/auto-retry/apply` 与 `GET /api/auto-retry/catalog`；
-  不访问任何外部域名，也不直接请求模型供应商（模型请求仍由 DSH 自己发出）。
-- **存储 / 凭据**：插件不读写文件、不持久化、不读取 API Key、Cookie 或系统凭据；
-  配置由 DSH settings 管理。
-- **外部服务**：无。
+- **网络**：浏览器端只请求 DSH **同源** 的三个路由
+  `POST /api/auto-retry/apply`、`GET /api/auto-retry/catalog`、`GET /api/auto-retry/version`。
+  Host 侧只在用户点「检查更新」时读取一次 GitHub 的公开 tag 列表
+  （`api.github.com`，失败退回 `tags.atom`），只读、不下载、不安装；
+  不直接请求模型供应商（模型请求仍由 DSH 自己发出）。
+- **存储 / 凭据**：插件不读写用户文件、不持久化版本检查结果（仅内存缓存）、
+  不读取 API Key、Cookie 或系统凭据；配置由 DSH settings 管理。
+- **外部服务**：仅 `api.github.com` / `github.com` 的公开 tag 列表，且默认不发起。
 - **失败边界**：路由失败只返回 503/500 并写 logger 告警，不阻断 DSH 启动；
   某个 provider 配置非法时只跳过对应写入，其余功能继续。
 - **Bundle Patch**：只 `insert` 自己的 `auto-retry` 条目，不禁用、替换或遮蔽任何
@@ -256,7 +271,8 @@ v0.5.1 按 DSH Design System 的官方几何重做了一遍设置卡，不再是
 
 ## 兼容
 
-- DSH `0.2.2-rc.5`（2026-12-03 离线复检；服务端 48 + 客户端 16 全绿）
+- DSH `0.2.2-rc.5`（2026-12-03 离线复检；服务端 51 + 版本 5 + 客户端 17 全绿）
+- 当前 `0.6.8`：设置卡底部显示版本，可手动「检查更新」（只读 GitHub tags，不自动联网）
 - 当前 `0.6.7`：逐个 provider 补缺策略；死磕预算改为可读的 999
 - 当前 `0.6.6` 修复 `CONTENT_REFUSED` 永久错误分类、`STREAM_CLOSED` 重试、
   死磕档安全性、自动继续来源/人工重置、设置保存副作用与备用模型解析

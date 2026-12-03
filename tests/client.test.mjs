@@ -273,8 +273,9 @@ const radioButtons = (tree) =>
 
 const saveButton = (tree) => {
   const buttons = findAll(tree, (element) => element.type === 'button' && element.props.role !== 'radio')
-  assert.equal(buttons.length, 1, '卡片底部应只有一个保存按钮')
-  return buttons[0]
+  const button = buttons.find((item) => textOf(item) === '保存')
+  assert.ok(button, '卡片底部应有一个「保存」按钮')
+  return button
 }
 
 /** 按 aria-label 找某个输入控件。 */
@@ -673,6 +674,50 @@ test('订阅：宿主推送新快照后卡片跟着刷新', () => {
   assert.equal(saveButton(next).props.disabled, true)
   renderer.unmount()
   assert.equal(scope.listenerCount(), 0, '卸载时应退订')
+})
+
+test('版本提示：显示当前版本，点击检查后显示最新版本与更新命令', async () => {
+  const requests = []
+  const fetch = async (url) => {
+    const target = String(url)
+    requests.push(target)
+    if (target.includes('/api/auto-retry/version')) {
+      const checking = target.includes('check=1')
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          current: '0.6.8',
+          latest: checking ? '0.7.0' : null,
+          checked: checking,
+          updateAvailable: checking,
+          source: checking ? 'api' : null,
+        }),
+      }
+    }
+    return { ok: true, json: async () => ({ ok: true, groups: [] }) }
+  }
+
+  const { renderer, tree } = setup(makeScope(READY('normal', 1)), { fetch })
+  await new Promise((resolve) => setImmediate(resolve))
+  let next = renderer.render()
+
+  assert.ok(textOf(next).includes('当前版本 v0.6.8'), '应显示当前版本')
+  const check = findAll(
+    next,
+    (element) => element.type === 'button' && textOf(element) === '检查更新',
+  )[0]
+  assert.ok(check, '应有「检查更新」按钮')
+  assert.equal(requests.some((url) => url.includes('check=1')), false, '不能自动检查')
+
+  await check.props.onClick()
+  await new Promise((resolve) => setImmediate(resolve))
+  next = renderer.render()
+
+  assert.ok(requests.some((url) => url.includes('check=1')), '点击后才检查')
+  assert.ok(textOf(next).includes('最新 v0.7.0'), '显示最新版本')
+  assert.ok(textOf(next).includes('git pull'), '给出更新命令')
+  renderer.unmount()
 })
 
 test('源码体检：无禁用字符串、无 JSX、无全局样式、只依赖 react', () => {

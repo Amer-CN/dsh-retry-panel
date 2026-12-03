@@ -10,14 +10,21 @@ issue for a vulnerability before it is triaged.
 
 ## Runtime boundary
 
-- Host code lives in `lib/index.js`; browser code lives in `lib/client.js`.
+- Host code lives in `lib/index.js` (with the pure version helpers in
+  `lib/version-core.js`); browser code lives in `lib/client.js`.
 - The plugin writes only DSH settings (`llm-pi-ai`, `llm-deepseek`, `auto-retry`)
   through the official settings service.
 - The browser panel requests only same-origin routes:
   - `POST /api/auto-retry/apply`
   - `GET /api/auto-retry/catalog`
-- No external hosts, no model-provider calls, no file or credential access,
-  no lifecycle scripts, no native artifacts.
+  - `GET /api/auto-retry/version`
+- The Host reads the public GitHub tag list only when a user presses **Check for
+  updates**, and only to report a version. It never downloads, executes, or
+  installs anything from that response, and it keeps the result in memory only
+  (6-hour cache, 30-minute retry after a failure).
+- No model-provider calls, no reads of user files, credentials, cookies, or
+  system secrets, no lifecycle scripts, no native artifacts. The only local file
+  read is the plugin's own `package.json`, for its version.
 - The bundle patch only inserts the plugin's own `auto-retry` entry and declares
   `network: true`, `storage: false`.
 

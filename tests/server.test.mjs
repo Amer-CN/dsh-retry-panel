@@ -160,6 +160,19 @@ function makeFakeCtx(options = {}) {
         callback(settingsCtx)
         return () => {}
       }
+      if (names.includes('webServer') && names.includes('connection')) {
+        if (!services || !services.webServer || !services.connection) return () => {}
+        const serverCtx = {
+          webServer: services.webServer,
+          connection: services.connection,
+          effect(run) {
+            calls.effects += 1
+            return run()
+          },
+        }
+        callback(serverCtx)
+        return () => {}
+      }
       if (names.includes('agents')) {
         if (!agents) return () => {}
         const agentsCtx = {
@@ -1241,6 +1254,106 @@ await test('路由健康：失败过的备用在冷却期内跳过', async () =>
     { provider: 'p3', model: 'm3' },
   ], 'p2 失败后冷却，第三次没有健康候选可切')
   assert.equal(agent.followups.length, 3, '没有候选时仍继续')
+})
+
+/** 造一个假的 webServer/connection，并把注册到的版本路由取出来。 */
+async function setupVersionRoute() {
+  const routes = []
+  const services = {
+    webServer: {
+      register(spec) {
+        routes.push(spec)
+        return () => {}
+      },
+    },
+    connection: { requestRejection: () => undefined },
+  }
+  const { ctx } = makeFakeCtx({ serviceAvailable: false, services })
+  await apply(ctx, { patience: 'normal' })
+  const route = routes.find((item) => item.path === '/api/auto-retry/version')
+  assert.ok(route, '必须注册 /api/auto-retry/version')
+  return route
+}
+
+async function callRoute(route, url) {
+  const res = {
+    statusCode: 0,
+    headers: {},
+    body: '',
+    setHeader(name, value) {
+      this.headers[name] = value
+    },
+    end(body) {
+      this.body = body ?? ''
+    },
+  }
+  await route.handler({ method: 'GET', url }, res)
+  return { status: res.statusCode, body: JSON.parse(res.body) }
+}
+
+await test('版本路由：不检查时只回当前版本，不联网', async () => {
+  const route = await setupVersionRoute()
+  const originalFetch = globalThis.fetch
+  let called = 0
+  globalThis.fetch = async () => {
+    called += 1
+    throw new Error('不应联网')
+  }
+  try {
+    const { status, body } = await callRoute(route, '/api/auto-retry/version')
+    assert.equal(status, 200)
+    assert.equal(body.ok, true)
+    assert.equal(typeof body.current, 'string')
+    assert.equal(body.checked, false)
+    assert.equal(body.latest, null)
+    assert.equal(called, 0, '默认不发起网络请求')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+await test('版本路由：检查时读 GitHub tags 并判断有更新', async () => {
+  const route = await setupVersionRoute()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    assert.ok(String(url).includes('api.github.com'), '先查 API')
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify([{ name: 'v0.6.7' }, { name: 'v99.0.0' }]),
+    }
+  }
+  try {
+    const { body } = await callRoute(route, '/api/auto-retry/version?check=1')
+    assert.equal(body.checked, true)
+    assert.equal(body.latest, '99.0.0')
+    assert.equal(body.source, 'api')
+    assert.equal(body.updateAvailable, true)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+await test('版本路由：API 失败时退到 tags.atom', async () => {
+  const route = await setupVersionRoute()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('api.github.com')) {
+      return { ok: false, status: 403, text: async () => '' }
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => '<feed><entry><title>v0.6.7</title></entry><entry><title>v99.0.0</title></entry></feed>',
+    }
+  }
+  try {
+    const { body } = await callRoute(route, '/api/auto-retry/version?check=1')
+    assert.equal(body.source, 'atom')
+    assert.equal(body.latest, '99.0.0')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })
 
 if (failures.length > 0) {
