@@ -11,7 +11,7 @@ DeepSeek Harness（DSH）插件：设置里的「断线重试」卡片。
 卡住检测 + 备用模型故障转移 / 推理强度下拉。
 
 - 仓库：https://github.com/Amer-CN/dsh-retry-panel
-- 当前版本：`0.6.8`
+- 当前版本：`0.6.9`；测试基线：服务端 55 + 版本 5 + 客户端 17，全套用 `npm test`。
 - License：MIT
 - 无构建步骤：`lib/*.js` 就是发布产物
 
@@ -22,9 +22,10 @@ lib/index.js        Host 侧：Config、retryPolicy 写入、自动继续/看门
 lib/client.js       浏览器侧：设置卡片 + 设置导航图标（lazy-CJS + 纯内联样式）
 icon.svg            插件面板图标（package.json `icon` 字段）
 cordis.patch.yml    bundle patch，只插入 auto-retry 一行
-tests/              离线测试（服务端 51 + 版本 5 + 客户端 17 项）
+tests/              离线回归测试
 assets/             README 截图
 .work/              本地测试/调研产物，已 gitignore，不提交
+scripts/retro-metrics.ps1 复盘提交与返工热点的可重跑统计脚本
 ```
 
 ## 环境
@@ -36,8 +37,8 @@ assets/             README 截图
 
 ```powershell
 New-Item -ItemType Junction `
-  -Path 'F:\AIXM\dsh-auto-retry\node_modules\@deepseek-ai\schemastery' `
-  -Target 'F:\AIXM\dsh-auto-retry\.work\pkg\node_modules\@deepseek-ai\schemastery'
+  -Path 'F:\AIXM\DSH-Plugins\dsh-auto-retry\node_modules\@deepseek-ai\schemastery' `
+  -Target 'F:\AIXM\DSH-Plugins\dsh-auto-retry\.work\pkg\node_modules\@deepseek-ai\schemastery'
 ```
 
 ## 测试
@@ -54,7 +55,7 @@ npm test
 测试 profile：`.work/home/profiles/devtest`，已 link 到本仓库。
 
 ```powershell
-$env:DSH_HOME='F:\AIXM\dsh-auto-retry\.work\home'
+$env:DSH_HOME='F:\AIXM\DSH-Plugins\dsh-auto-retry\.work\home'
 $env:ELECTRON_RUN_AS_NODE='1'
 $env:MOCK_API_KEY='test-key'
 $exe='D:\Program Files (x86)\DeepSeek Harness\DeepSeek Harness.exe'
@@ -66,7 +67,7 @@ Start-Process -FilePath $exe -ArgumentList $argLine
 Mock LLM（另一个终端）：
 
 ```powershell
-$env:MOCK_PORT='18777'; $env:MOCK_FAIL='2'; $env:MOCK_LOG='F:\AIXM\dsh-auto-retry\.work\lab\requests.log'
+$env:MOCK_PORT='18777'; $env:MOCK_FAIL='2'; $env:MOCK_LOG='F:\AIXM\DSH-Plugins\dsh-auto-retry\.work\lab\requests.log'
 node .work\lab\mock-server.mjs
 ```
 
@@ -76,7 +77,7 @@ node .work\lab\mock-server.mjs
 
 桌面端是 nightly 通道，客户端更新频繁。每次 DSH 升级后按这套最小核查（约 10 分钟）：
 
-1. `npm test`：服务端 51 + 版本 5 + 客户端 17 必须全绿。
+1. `npm test`：服务端 55 + 版本 5 + 客户端 17 必须全绿。
 2. 用上面的 devtest 启动 rc.X，跑 `--dump-config`：确认 `- id: auto-retry` 条目、
    config 与 `permissions` 都在，退出码 0。
 3. 打开启动日志里的 `?token=` 地址 → 设置 → 断线重试：卡片能渲染、改档能保存，
@@ -123,7 +124,7 @@ rc.5 → 0.2.2-rc.1 的复检结论：**需要适配**。上游这次不是静�
 ## 发布
 
 1. 改 `package.json` 版本号
-2. 跑两个测试
+2. 跑 `npm test`（服务端 + 版本 + 客户端）
 3. `git add -A && git commit`
 4. `git tag -a vX.Y.Z -m vX.Y.Z && git push origin main vX.Y.Z`
 5. `gh release create vX.Y.Z --title ... --notes ...`
@@ -212,6 +213,19 @@ DSH 0.2.2 起插件元数据和设置导航都能带自定义图标，两处走�
 - `maybeFirstInstall()` 增加重入保护，避免 `describe()` 同步广播
   `settings/document-updated` 时重复首装写入
 
+## Provider policy backfill contract
+
+- 自动补缺和耐心档位应用，都必须把 `settings.describe()` 的 descriptor `revision` 传给
+  `settings.mutate()`。CAS 冲突要拒绝旧写，并由保留的 document-updated 通知重新检查。
+- 任一 namespace 的设置描述读取失败，`/apply` 必须返回失败，不可把不可读 namespace
+  当成不存在；客户端需保留 `pendingApply`，让用户可以重试。
+- 延后设置写入时必须脱离 HMR `AsyncLocalStorage`；Host 正在 `hmr.runExclusive()` 启动插件时，
+  不等待排在当前事务之后的配置编辑，否则构成等待环。DSH rc.5 的
+  `ctx.get('hmr').executing` 是内部字段，升级宿主后先重新核对。
+- 触碰 provider 补缺、settings 写入或 HMR 调度时，回归测试必须覆盖 ALS 传播和 revision 冲突。
+  真实踩坑：普通 timer/mock mutate 测试全绿，桌面 profile 的 Magpie provider 仍回落到 `(5/5)`；
+  过期自动写还可能覆盖用户排队中的手工策略。
+
 ## 0.6.8 更新提示（2026-12-03）
 
 - 新增 `GET /api/auto-retry/version`：默认只回本地版本，**不联网**；
@@ -233,11 +247,11 @@ DSH 0.2.2 起插件元数据和设置导航都能带自定义图标，两处走�
 - `settings/document-updated` 不再只在首装时检查：事件本身不写（HMR 事务内
   mutate 会撞 "HMR transactions cannot be nested"），改为延后 50ms 在独立任务里
   重查；设置期间 `describe()` 同步广播由 `firstInstallRunning` 挡住，避免自激循环。
-- 死磕预算 `Number.MAX_SAFE_INTEGER` → `999`：DSH 重试标签是
-  `node.mode === 'normal' ? maxRetries : '∞'`，normal 模式会原样显示数字，
-  16 位数不可读；999 次按 60s 上限足够挂一晚。
-- 测试：48 + 16。desktop profile 的 14 个 provider 与 `llm-deepseek` 已统一为
-  `normal` / `999` / 显式瞬时错误码（2026-12-03）。
+- 死磕预算从 `Number.MAX_SAFE_INTEGER` 调整为 `999`：DSH 重试标签是
+  `node.mode === 'normal' ? maxRetries : '∞'`，normal 模式会原样显示数字；999 次
+  按 60s 上限足够长时挂机，且避免 16 位数不可读。
+- 测试：服务端 48 + 客户端 16。desktop profile 的 14 个 provider 与 `llm-deepseek`
+  已统一为 `normal` / `999` / 显式瞬时错误码（2026-12-03）。
 
 ## 0.6.6 安全补丁（2026-12-02）
 

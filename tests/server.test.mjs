@@ -18,6 +18,7 @@
  *   8. settings 缺席 / describe 抛错 / mutate 拒绝时插件加载不失败。
  */
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 
 import {
   Config,
@@ -97,6 +98,7 @@ function makeFakeSettings(rows, options = {}) {
     },
     async mutate(ns, ops, expectedRevision) {
       calls.mutate.push({ ns, ops, expectedRevision })
+      options.beforeMutate?.(ns, ops, expectedRevision)
       if (options.mutateError) throw options.mutateError
       applyOps(ns, ops)
     },
@@ -380,29 +382,204 @@ await test('apply：只给缺 retryPolicy 的 provider 补策略，不覆盖手�
   assert.deepEqual(settingsCalls.mutate[0].ops[0].value, PRESETS.always)
 })
 
-await test('apply：设置更新后新出现的 provider 会被补上策略', async () => {
-  let providers = { mock: {} }
-  const { settings, calls: settingsCalls } = makeFakeSettings(() => llmRow(providers))
-  const { ctx, calls } = makeFakeCtx({ settings })
+await test('apply：读取配置失败时不部分写入，下一次保存可重新应用', async () => {
+  const rows = [
+    ...llmRow({ mock: { retryPolicy: structuredClone(PRESETS.normal) } }),
+    { ns: 'llm-deepseek', revision: 4, value: { retryPolicy: structuredClone(PRESETS.normal) } },
+  ]
+  let failNextDescribe = false
+  const { settings, calls: settingsCalls } = makeFakeSettings(rows, {
+    onDescribe() {
+      if (!failNextDescribe) return
+      failNextDescribe = false
+      throw new Error('synthetic settings describe failure')
+    },
+  })
+  const routes = []
+  const services = {
+    webServer: { register(spec) { routes.push(spec); return () => {} } },
+    connection: { requestRejection: () => undefined },
+  }
+  const { ctx } = makeFakeCtx({ settings, services })
+  await apply(ctx, { patience: 'off' })
+  const path = '/api/auto-retry/apply'
+  const route = routes.find((entry) => entry.path === path)
+  assert.ok(route, 'provider apply route should be registered')
+
+  failNextDescribe = true
+  const failed = await callRoute(route, path, 'POST')
+  assert.equal(failed.status, 500, 'read failure must remain retryable in the client')
+  assert.equal(failed.body.ok, false)
+  assert.equal(settingsCalls.mutate.length, 0, 'do not write either namespace from an incomplete snapshot')
+  assert.deepEqual(rows[0].value.providers.mock.retryPolicy, PRESETS.normal)
+  assert.deepEqual(rows[1].value.retryPolicy, PRESETS.normal)
+
+  const retried = await callRoute(route, path, 'POST')
+  assert.equal(retried.status, 200)
+  assert.equal(retried.body.ok, true)
+  assert.equal(rows[0].value.providers.mock.retryPolicy.maxRetries, 0)
+  assert.equal(rows[1].value.retryPolicy.maxRetries, 0)
+})
+
+await test('apply：一个 namespace 成功、另一个 revision 冲突时仍报告失败', async () => {
+  const manual = { mode: 'normal', maxRetries: 7, retryableCodes: ['SERVER'], backoff: { initialDelayMs: 700, maxDelayMs: 7000, jitterRatio: 0 } }
+  const rows = [
+    ...llmRow({ mock: { retryPolicy: structuredClone(PRESETS.normal) } }),
+    { ns: 'llm-deepseek', revision: 4, value: { retryPolicy: structuredClone(PRESETS.normal) } },
+  ]
+  const { settings, calls: settingsCalls } = makeFakeSettings(rows, {
+    beforeMutate(ns, _ops, expectedRevision) {
+      if (ns !== LLM_NS) return
+      assert.equal(expectedRevision, 0)
+      rows[0].value.providers.mock.retryPolicy = manual
+      rows[0].revision = 1
+      throw new Error('settings namespace "llm-pi-ai" changed since it was read (expected revision 0, now 1)')
+    },
+  })
+  const routes = []
+  const services = {
+    webServer: { register(spec) { routes.push(spec); return () => {} } },
+    connection: { requestRejection: () => undefined },
+  }
+  const { ctx } = makeFakeCtx({ settings, services })
+  await apply(ctx, { patience: 'off' })
+  const route = routes.find((entry) => entry.path === '/api/auto-retry/apply')
+  assert.ok(route, 'provider apply route should be registered')
+
+  const res = {
+    statusCode: 0,
+    body: '',
+    setHeader() {},
+    end(body) { this.body = body ?? '' },
+  }
+  await route.handler({ method: 'POST' }, res)
+
+  assert.equal(res.statusCode, 500, 'partial application must remain retryable in the client')
+  assert.equal(JSON.parse(res.body).ok, false)
+  assert.deepEqual(rows[0].value.providers.mock.retryPolicy, manual, 'CAS must preserve concurrent user policy')
+  assert.deepEqual(rows[1].value.retryPolicy, PRESETS.off, 'the other namespace may have committed')
+  assert.equal(settingsCalls.mutate.length, 2)
+})
+
+await test('apply：并发手工策略更新时 CAS 不覆盖用户值并重新检查剩余缺项', async () => {
+  const manual = { mode: 'normal', maxRetries: 7, retryableCodes: ['SERVER'], backoff: { initialDelayMs: 700, maxDelayMs: 7000, jitterRatio: 0 } }
+  const rows = llmRow({ mock: {}, added: {}, other: { retryPolicy: structuredClone(PRESETS.normal) } })
+  let calls
+  let conflictInjected = false
+  let observedRevision
+  const { settings, calls: settingsCalls } = makeFakeSettings(rows, {
+    beforeMutate(ns, ops, expectedRevision) {
+      if (ns !== LLM_NS || conflictInjected) return
+      conflictInjected = true
+      observedRevision = expectedRevision
+      assert.deepEqual(
+        ops.map((op) => op.path),
+        [['providers', 'mock', 'retryPolicy'], ['providers', 'added', 'retryPolicy']],
+      )
+      rows[0].value.providers.mock.retryPolicy = manual
+      rows[0].revision = 1
+      calls.listeners.get('settings/document-updated')?.('llm-pi-ai')
+      // A real SettingsForms editor sees this revision mismatch and refuses the stale SET.
+      if (expectedRevision === 0) {
+        throw new Error('settings namespace "llm-pi-ai" changed since it was read (expected revision 0, now 1)')
+      }
+      // Legacy path with no expected revision proceeds and overwrites the concurrent manual choice.
+    },
+  })
+  const { ctx, calls: ctxCalls } = makeFakeCtx({ settings })
+  calls = ctxCalls
 
   await apply(ctx, { patience: 'long' })
-  assert.equal(settingsCalls.mutate.length, 1, '首次补 mock')
+  assert.equal(observedRevision, 0, '补缺 mutate 必须带刚读取的 settings revision')
+  await new Promise((resolve) => setTimeout(resolve, 150))
 
-  // 模拟首次写入真正落到设置文档，再新增一个 provider。
-  providers = {
-    mock: { retryPolicy: { ...PRESETS.long } },
-    added: {},
+  assert.deepEqual(rows[0].value.providers.mock.retryPolicy, manual, '过期自动快照不能覆盖用户手改值')
+  assert.deepEqual(rows[0].value.providers.added.retryPolicy, PRESETS.long, '冲突后应重查并补剩余缺项')
+  assert.deepEqual(rows[0].value.providers.other.retryPolicy, PRESETS.normal)
+  assert.equal(settingsCalls.mutate.length, 2, '一次 CAS 冲突后重查，最终只补剩余 provider')
+  assert.ok(calls.warnings.some((message) => message.includes('settings namespace')))
+})
+
+await test('apply：HMR 事务内启动与 provider 更新都在事务外补缺', async () => {
+  const transaction = new AsyncLocalStorage()
+  const hmr = {
+    executing: transaction,
+    async runExclusive(operation) {
+      if (transaction.getStore() === true) throw new Error('HMR transactions cannot be nested')
+      return transaction.run(true, operation)
+    },
   }
-  calls.listeners.get('settings/document-updated')?.('llm-pi-ai')
+  const providers = { mock: {} }
+  const beforeMutate = (ns, ops) => {
+    if (transaction.getStore() === true) throw new Error('HMR transactions cannot be nested')
+    if (ns !== LLM_NS) return
+    for (const op of ops) {
+      const [, providerName, field] = op.path
+      if (field === 'retryPolicy') providers[providerName].retryPolicy = structuredClone(op.value)
+    }
+  }
+  const { settings, calls: settingsCalls } = makeFakeSettings(
+    () => llmRow(providers),
+    { beforeMutate },
+  )
+  const { ctx, calls } = makeFakeCtx({ settings, services: { hmr } })
+
+  // Cordis/HMR 重载中 apply 本身也运行在 exclusive 的 AsyncLocalStorage scope 内。
+  await hmr.runExclusive(() => apply(ctx, { patience: 'long' }))
+  assert.equal(providers.mock.retryPolicy, undefined, 'HMR 事务尚未结束时不能写')
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.deepEqual(providers.mock.retryPolicy, PRESETS.long, '启动时缺失策略在事务完成后补上')
+
+  providers.added = {}
+  const listener = calls.listeners.get('settings/document-updated')
+  await hmr.runExclusive(async () => {
+    listener('llm-pi-ai')
+    assert.equal(providers.added.retryPolicy, undefined, '事件事务内不能同步写')
+  })
   await new Promise((resolve) => setTimeout(resolve, 100))
 
-  assert.equal(settingsCalls.mutate.length, 2, '新 provider 必须补上')
-  assert.deepEqual(
-    settingsCalls.mutate[1].ops.map((op) => op.path),
-    [['providers', 'added', 'retryPolicy']],
-    '只补新增的那个',
+  assert.deepEqual(providers.added.retryPolicy, PRESETS.long, '新 provider 在事务完成后补上策略')
+  assert.equal(settingsCalls.mutate.length, 2, '启动和新增各补一次')
+  assert.ok(calls.warnings.every((line) => !line.includes('HMR transactions cannot be nested')))
+})
+
+await test('apply：HMR 事务内新增 provider 事件在事务外补缺', async () => {
+  const transaction = new AsyncLocalStorage()
+  const hmr = {
+    executing: transaction,
+    async runExclusive(operation) {
+      if (transaction.getStore() === true) throw new Error('HMR transactions cannot be nested')
+      return transaction.run(true, operation)
+    },
+  }
+  const providers = { mock: { retryPolicy: structuredClone(PRESETS.normal) } }
+  const beforeMutate = (ns, ops) => {
+    if (transaction.getStore() === true) throw new Error('HMR transactions cannot be nested')
+    if (ns !== LLM_NS) return
+    for (const op of ops) {
+      const [, providerName, field] = op.path
+      if (field === 'retryPolicy') providers[providerName].retryPolicy = structuredClone(op.value)
+    }
+  }
+  const { settings, calls: settingsCalls } = makeFakeSettings(
+    () => llmRow(providers),
+    { beforeMutate },
   )
-  assert.deepEqual(settingsCalls.mutate[1].ops[0].value, PRESETS.long)
+  const { ctx, calls } = makeFakeCtx({ settings, services: { hmr } })
+  await apply(ctx, { patience: 'long' })
+  assert.equal(settingsCalls.mutate.length, 0, '已有策略的 provider 不应被动')
+
+  providers.added = {}
+  const listener = calls.listeners.get('settings/document-updated')
+  await hmr.runExclusive(async () => {
+    listener('llm-pi-ai')
+    assert.equal(providers.added.retryPolicy, undefined, '事务内不能同步 mutate')
+  })
+  await new Promise((resolve) => setTimeout(resolve, 100))
+
+  assert.deepEqual(providers.added.retryPolicy, PRESETS.long, '脱离 HMR transaction 后应补上策略')
+  assert.ok(!calls.warnings.some((line) => line.includes('HMR transactions cannot be nested')))
+  assert.equal(settingsCalls.mutate.length, 1)
 })
 
 await test('apply：document-updated 不在事件里写，延后检查也不重复写', async () => {
@@ -1275,7 +1452,7 @@ async function setupVersionRoute() {
   return route
 }
 
-async function callRoute(route, url) {
+async function callRoute(route, url, method = 'GET') {
   const res = {
     statusCode: 0,
     headers: {},
@@ -1287,7 +1464,7 @@ async function callRoute(route, url) {
       this.body = body ?? ''
     },
   }
-  await route.handler({ method: 'GET', url }, res)
+  await route.handler({ method, url }, res)
   return { status: res.statusCode, body: JSON.parse(res.body) }
 }
 

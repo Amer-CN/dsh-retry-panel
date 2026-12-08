@@ -219,12 +219,7 @@ dsh plugin --profile desktop add github:Amer-CN/dsh-retry-panel
 - **熔断**：连续继续次数按会话记录，成功回合清零；人工输入会取消待发并暂停到
   下一次成功回合。
 
-首次安装时，如果所有 provider 都还没有 `retryPolicy`，Host 会自动应用一次当前
-档位；只要有一个 provider 已有自定义 `retryPolicy`，插件就**不会覆盖**。
-
-v0.6.7 起改为**逐个 provider 补缺**：启动时、以及每次设置文档变化后，只给还没有
-`retryPolicy` 的 provider 补当前档位，已有自定义配置的一律不动。新加的 provider
-也会自动补上，不再回落到 DSH 默认的 5 次。
+Host 会对**每个缺少 `retryPolicy` 的 provider** 补当前耐心档位，已有自定义策略的一律不覆盖。
 
 ## 界面
 
@@ -262,8 +257,9 @@ v0.5.1 按 DSH Design System 的官方几何重做了一遍设置卡，不再是
 - **存储 / 凭据**：插件不读写用户文件、不持久化版本检查结果（仅内存缓存）、
   不读取 API Key、Cookie 或系统凭据；配置由 DSH settings 管理。
 - **外部服务**：仅 `api.github.com` / `github.com` 的公开 tag 列表，且默认不发起。
-- **失败边界**：路由失败只返回 503/500 并写 logger 告警，不阻断 DSH 启动；
-  某个 provider 配置非法时只跳过对应写入，其余功能继续。
+- **失败边界**：路由失败写 logger 告警，不阻断 DSH 启动；provider 策略仅在本次
+  描述和所有目标写入均成功时返回应用成功，否则返回 500 并保留客户端重试入口。
+  两个 namespace 是独立 settings 写入，若后一个冲突，第一个已提交的改动不会回滚。
 - **Bundle Patch**：只 `insert` 自己的 `auto-retry` 条目，不禁用、替换或遮蔽任何
   `@deepseek-ai/*` 官方组件；权限元数据 `network: true / storage: false`。
 
@@ -271,7 +267,9 @@ v0.5.1 按 DSH Design System 的官方几何重做了一遍设置卡，不再是
 
 ## 兼容
 
-- DSH `0.2.2-rc.5`（2026-12-03 离线复检；服务端 51 + 版本 5 + 客户端 17 全绿）
+- DSH `0.2.2-rc.5`（2026-12-08；服务端 55 + 版本 5 + 客户端 17 全绿）
+- 当前 `0.6.9` 修复 HMR transaction 上下文传播导致的补缺失败，并以 settings revision CAS
+  防止旧自动策略覆盖手工配置；namespace 读取/写入不完整时返回失败并保留客户端重试入口。
 - 当前 `0.6.8`：设置卡底部显示版本，可手动「检查更新」（只读 GitHub tags，不自动联网）
 - 当前 `0.6.7`：逐个 provider 补缺策略；死磕预算改为可读的 999
 - 当前 `0.6.6` 修复 `CONTENT_REFUSED` 永久错误分类、`STREAM_CLOSED` 重试、
