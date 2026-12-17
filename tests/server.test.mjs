@@ -119,8 +119,12 @@ function makeFakeCtx(options = {}) {
   const calls = {
     inject: [],
     effects: 0,
+    disposers: [],
     listeners: new Map(),
     agentListeners: new Map(),
+    agentDisposers: [],
+    agentCallback: undefined,
+    agentContext: undefined,
     warnings: [],
     infos: [],
   }
@@ -152,7 +156,9 @@ function makeFakeCtx(options = {}) {
           settings,
           effect(run) {
             calls.effects += 1
-            return run()
+            const cleanup = run()
+            if (typeof cleanup === 'function') calls.disposers.push(cleanup)
+            return cleanup
           },
           on(event, handler) {
             calls.listeners.set(event, handler)
@@ -169,7 +175,9 @@ function makeFakeCtx(options = {}) {
           connection: services.connection,
           effect(run) {
             calls.effects += 1
-            return run()
+            const cleanup = run()
+            if (typeof cleanup === 'function') calls.disposers.push(cleanup)
+            return cleanup
           },
         }
         callback(serverCtx)
@@ -181,13 +189,18 @@ function makeFakeCtx(options = {}) {
           agents,
           effect(run) {
             calls.effects += 1
-            return run()
+            const cleanup = run()
+            if (typeof cleanup === 'function') calls.disposers.push(cleanup)
+            if (typeof cleanup === 'function') calls.agentDisposers.push(cleanup)
+            return cleanup
           },
           on(event, handler) {
             calls.agentListeners.set(event, handler)
             return () => {}
           },
         }
+        calls.agentCallback = callback
+        calls.agentContext = agentsCtx
         callback(agentsCtx)
         return () => {}
       }
@@ -239,6 +252,7 @@ await test('PRESETS：四档齐全，字段与等待时长语义正确', () => {
   for (const id of ['off', 'normal', 'long', 'always']) {
     assert.ok(PRESETS[id].retryableCodes.includes('MALFORMED_RESPONSE'), `${id} 必须重试可恢复的畸形响应`)
     assert.ok(PRESETS[id].retryableCodes.includes('STREAM_CLOSED'), `${id} 必须重试流中断`)
+    assert.ok(PRESETS[id].retryableCodes.includes('INVALID_TOOL_ARGUMENTS'), `${id} 必须重试请求失败且未执行工具的无效工具参数`)
   }
   for (const id of ['off', 'normal', 'long']) {
     assert.ok(PRESETS[id].retryableCodes.includes('QUOTA'), `${id} 必须重试 QUOTA（网关会把瞬时 429 误归类）`)
@@ -452,7 +466,7 @@ await test('apply：一个 namespace 成功、另一个 revision 冲突时仍报
     setHeader() {},
     end(body) { this.body = body ?? '' },
   }
-  await route.handler({ method: 'POST' }, res)
+  await route.handler({ method: 'POST' }, res, { principal: { kind: 'owner' } })
 
   assert.equal(res.statusCode, 500, 'partial application must remain retryable in the client')
   assert.equal(JSON.parse(res.body).ok, false)
@@ -1042,6 +1056,50 @@ await test('in-turn：max-tokens 时同轮 steer 续写，单轮上限 3 次', a
   assert.equal(agent.steers.length, 3)
 })
 
+await test('in-turn：steer 后成功要清 streak，且不因 sticky max-tokens 多发继续', async () => {
+  const { agent, calls, emit } = await setupAutoContinue()
+  const stream = calls.agentListeners.get('agent/assistant-stream')
+  const stopping = calls.agentListeners.get('agent/turn-stopping')
+  const errorTurn = { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'SERVER' } } } }
+  emit({ id: agent.id }, errorTurn)
+  await sleep(20)
+  assert.equal(agent.followups.length, 1, '先建立一个待清理的旧失败 streak')
+  emit({ id: agent.id }, { type: 'turn/start', data: { turn: 7 } })
+  stream({ agent, frame: { type: 'chunk', chunk: { type: 'finish', reason: { kind: 'max-tokens' } } } })
+  stopping({ agent, turn: 7, signal: { aborted: false } })
+  assert.equal(agent.steers.length, 1)
+  // In 0.3 the loop keeps the first max-tokens as the Turn reason even when
+  // a later steered Step finished normally. The last stream finish is current.
+  stream({ agent, frame: { type: 'chunk', chunk: { type: 'finish', reason: { kind: 'stop' } } } })
+  stopping({ agent, turn: 7, signal: { aborted: false } })
+  emit({ id: agent.id }, { type: 'turn/end', data: { turn: 7, reason: { kind: 'max-tokens' } } })
+  await sleep(20)
+  assert.equal(agent.followups.length, 1, 'completed in-turn continuation must not produce an extra prompt')
+
+  // A real user turn after this successful in-turn completion starts a fresh
+  // failure streak; it must not be mistaken for an active auto-recovery loop.
+  emit({ id: agent.id }, { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'next task' }] } })
+  emit({ id: agent.id }, { type: 'turn/start', data: { turn: 8 } })
+  emit({ id: agent.id }, errorTurn)
+  await sleep(20)
+  assert.equal(agent.followups.length, 2, 'the next task may recover independently after in-turn success')
+})
+
+await test('in-turn：steer 后仍被截断则保留跨轮兜底', async () => {
+  const { agent, calls, emit } = await setupAutoContinue()
+  const stream = calls.agentListeners.get('agent/assistant-stream')
+  const stopping = calls.agentListeners.get('agent/turn-stopping')
+  emit({ id: agent.id }, { type: 'turn/start', data: { turn: 8 } })
+  for (let i = 0; i < 4; i++) {
+    stream({ agent, frame: { type: 'chunk', chunk: { type: 'finish', reason: { kind: 'max-tokens' } } } })
+    stopping({ agent, turn: 8, signal: { aborted: false } })
+  }
+  emit({ id: agent.id }, { type: 'turn/end', data: { turn: 8, reason: { kind: 'max-tokens' } } })
+  await sleep(20)
+  assert.equal(agent.steers.length, 3)
+  assert.equal(agent.followups.length, 1, 'unresolved truncation still needs the next-turn fallback')
+})
+
 await test('apply：首次安装同时补 llm-deepseek.retryPolicy', async () => {
   const rows = [...llmRow({ mock: {} }), { ns: 'llm-deepseek', revision: 4, value: {} }]
   const { settings, calls } = makeFakeSettings(rows)
@@ -1087,6 +1145,24 @@ await test('历史计数：最近一次 completed 之后重新计数', async () 
   emit({ id: agent.id }, { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'SERVER' } } } })
   await sleep(20)
   assert.equal(agent.followups.length, 1, 'completed 之后应重新允许继续')
+})
+
+await test('历史计数：sticky max-tokens 后的成功同轮消息重置失败 streak', () => {
+  const events = [
+    { type: 'turn/end', data: { turn: 6, reason: { kind: 'error', error: { code: 'SERVER' } } } },
+    { type: 'assistant/message', data: { turn: 7, step: 1, stream: [{ type: 'chunk', time: 1, chunk: { type: 'finish', reason: { kind: 'max-tokens' } } }] } },
+    { type: 'assistant/message', data: { turn: 7, step: 2, stream: [{ type: 'chunk', time: 2, chunk: { type: 'finish', reason: { kind: 'stop' } } }] } },
+    { type: 'turn/end', data: { turn: 7, reason: { kind: 'max-tokens' } } },
+    { type: 'turn/end', data: { turn: 8, reason: { kind: 'error', error: { code: 'SERVER' } } } },
+  ]
+  const session = { seq: events.length, snapshotEvents: (from, to) => events.slice(from, to) }
+  const isContinuable = (reason) => decideTurnAction(reason, readSettings(undefined)) === 'continue'
+  assert.equal(countRecentFailures(session, isContinuable), 1)
+  events[2].data.stream[0].chunk.reason.kind = 'max-tokens'
+  assert.equal(countRecentFailures(session, isContinuable), 3, 'an unresolved final truncation is not a success boundary')
+  events[2].data.stream[0].chunk.reason.kind = 'stop'
+  events[2].data.turn = 70
+  assert.equal(countRecentFailures(session, isContinuable), 3, 'a stop in another turn must not reset this turn')
 })
 
 await test('历史计数：人工消息重置连续失败计数', () => {
@@ -1409,6 +1485,161 @@ await test('冷会话扫描：冷读补出的 turn/end(interrupted) 按中断恢
   assert.ok(calls.infos.some((line) => line.includes('boot scan recovered')))
 })
 
+await test('冷会话扫描：官方 session-auto-resume 接手中断轮次，插件仍恢复终态错误', async () => {
+  const openAgent = makeFakeAgent('official-open')
+  const interruptedAgent = makeFakeAgent('official-interrupted')
+  const errorAgent = makeFakeAgent('plugin-error')
+  const agentById = new Map([
+    [openAgent.id, openAgent],
+    [interruptedAgent.id, interruptedAgent],
+    [errorAgent.id, errorAgent],
+  ])
+  const resolved = new Set()
+  const agents = {
+    get(id) {
+      // Simulate official auto-resume loading the stale terminal marker first.
+      if (id === errorAgent.id) return errorAgent
+      return resolved.has(id) ? agentById.get(id) : undefined
+    },
+    list() { return [] },
+  }
+  const sessions = [openAgent.id, interruptedAgent.id, errorAgent.id]
+  const readCount = new Map()
+  const services = {
+    sessionAutoResume: {},
+    sessionController: {
+      async list() {
+        return { items: sessions.map((sessionId) => ({ sessionId, updatedAt: Date.now() })) }
+      },
+      async resolveAgent(sessionId) {
+        resolved.add(sessionId)
+        return { agent: agentById.get(sessionId) }
+      },
+    },
+    sessionQuery: {
+      async readSession(sessionId) {
+        readCount.set(sessionId, (readCount.get(sessionId) ?? 0) + 1)
+        if (sessionId === openAgent.id) return { events: [{ type: 'turn/start' }] }
+        if (sessionId === interruptedAgent.id) return { events: [
+          { type: 'turn/start' },
+          { type: 'turn/end', data: { reason: { kind: 'interrupted' } } },
+        ] }
+        return { events: [
+          { type: 'turn/start' },
+          { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'SERVER' } } } },
+        ] }
+      },
+    },
+  }
+  const { settings } = makeFakeSettings(llmRow({ mock: { retryPolicy: { mode: 'normal', maxRetries: 0 } } }))
+  const { ctx, calls } = makeFakeCtx({ settings, agents, services })
+  await apply(ctx, {
+    patience: 'normal', autoContinue: true, continueDelaySec: 0,
+    maxConsecutive: 5, scanOnBoot: true, bootScanDelayMs: 5,
+  })
+  await sleep(80)
+
+  assert.equal(openAgent.followups.length, 0, 'official startup recovery owns the open turn')
+  assert.equal(interruptedAgent.followups.length, 0, 'official startup recovery owns the interrupted turn')
+  assert.equal(errorAgent.followups.length, 1, 'the plugin still recovers a terminal retryable error')
+  assert.equal(resolved.has(openAgent.id), false, 'open session should not be resumed by the plugin')
+  assert.equal(resolved.has(interruptedAgent.id), false, 'interrupted session should not be resumed by the plugin')
+  assert.equal(resolved.has(errorAgent.id), false, 'the already-loaded idle Agent should be reused')
+  assert.ok(calls.infos.some((line) => line.includes('boot scan recovered')))
+})
+
+await test('冷会话扫描：官方先加载后遗忘的终态错误仍可被插件恢复', async () => {
+  const agent = makeFakeAgent('official-loaded-error')
+  let resolved = 0
+  const agents = { get: () => agent, list: () => [agent] }
+  const services = {
+    sessionAutoResume: {},
+    sessionController: {
+      async list() { return { items: [{ sessionId: agent.id, updatedAt: Date.now() }] } },
+      async resolveAgent() { resolved += 1; return { agent } },
+    },
+    sessionQuery: { async readSession() { return { events: [
+      { type: 'turn/start' },
+      { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'SERVER' } } } },
+    ] } } },
+  }
+  const { settings } = makeFakeSettings(llmRow({ mock: { retryPolicy: structuredClone(PRESETS.normal) } }))
+  const { ctx } = makeFakeCtx({ settings, agents, services })
+  await apply(ctx, { patience: 'normal', autoContinue: true, continueDelaySec: 0, scanOnBoot: true, bootScanDelayMs: 5 })
+  await sleep(80)
+  assert.equal(agent.followups.length, 1)
+  assert.equal(resolved, 0, 'reuse the already-loaded idle Agent instead of resuming it again')
+})
+
+await test('冷会话扫描：卸载时已进入异步读取的旧扫描不得发送继续', async () => {
+  const agent = makeFakeAgent('scan-disposed')
+  const reading = Promise.withResolvers()
+  const released = Promise.withResolvers()
+  let resolved = 0
+  const agents = { get: () => resolved ? agent : undefined, list: () => [] }
+  const services = {
+    sessionController: {
+      async list() { return { items: [{ sessionId: agent.id, updatedAt: Date.now() }] } },
+      async resolveAgent() { resolved += 1; return { agent } },
+    },
+    sessionQuery: { async readSession() { reading.resolve(); return released.promise } },
+  }
+  const { settings } = makeFakeSettings(llmRow({ mock: { retryPolicy: structuredClone(PRESETS.normal) } }))
+  const { ctx, calls } = makeFakeCtx({ settings, agents, services })
+  await apply(ctx, { patience: 'normal', autoContinue: true, continueDelaySec: 0, scanOnBoot: true, bootScanDelayMs: 0 })
+  const hold = setTimeout(() => reading.reject(new Error('scan did not start')), 1000)
+  try { await reading.promise } finally { clearTimeout(hold) }
+  for (const cleanup of calls.disposers.toReversed()) await cleanup()
+  released.resolve({ events: [
+    { type: 'turn/start' },
+    { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'SERVER' } } } },
+  ] })
+  await sleep(20)
+  assert.equal(resolved, 0, 'a disposed scan must not resolve/create an Agent after its read completes')
+  assert.equal(agent.followups.length, 0)
+})
+
+await test('冷会话扫描：agents 子级重新注入后仍能启动新一代扫描', async () => {
+  const agent = makeFakeAgent('scan-reinjected')
+  let resolved = 0
+  let reads = 0
+  const releaseFirst = Promise.withResolvers()
+  const agents = {
+    get(id) { return id === agent.id && resolved > 0 ? agent : undefined },
+    list() { return [] },
+  }
+  const services = {
+    sessionController: {
+      async list() { return { items: [{ sessionId: agent.id, updatedAt: Date.now() }] } },
+      async resolveAgent() { resolved += 1; return { agent } },
+    },
+    sessionQuery: {
+      async readSession() {
+        reads += 1
+        if (reads === 1) {
+          return releaseFirst.promise
+        }
+        return { events: [
+          { type: 'turn/start' },
+          { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'SERVER' } } } },
+        ] }
+      },
+    },
+  }
+  const { settings } = makeFakeSettings(llmRow({ mock: { retryPolicy: structuredClone(PRESETS.normal) } }))
+  const { ctx, calls } = makeFakeCtx({ settings, agents, services })
+  await apply(ctx, { patience: 'normal', autoContinue: true, continueDelaySec: 0, scanOnBoot: true, bootScanDelayMs: 5 })
+  await sleep(40)
+  assert.equal(reads, 1, 'the first scope must begin its cold read')
+  for (const cleanup of calls.agentDisposers.splice(0).reverse()) await cleanup()
+  releaseFirst.resolve({ events: [{ type: 'turn/start' }] })
+  await sleep(10)
+  calls.agentCallback(calls.agentContext)
+  await sleep(80)
+  assert.equal(reads, 2, 'the replacement agent scope starts a fresh scan')
+  assert.equal(agent.followups.length, 1)
+})
+
 await test('路由健康：失败过的备用在冷却期内跳过', async () => {
   const selections = []
   const services = {
@@ -1433,9 +1664,10 @@ await test('路由健康：失败过的备用在冷却期内跳过', async () =>
   assert.equal(agent.followups.length, 3, '没有候选时仍继续')
 })
 
-/** 造一个假的 webServer/connection，并把注册到的版本路由取出来。 */
-async function setupVersionRoute() {
+/** Capture the real plugin's routes with the installed Host registration contract. */
+async function setupRoutes(extraServices = {}, { serviceAvailable = false } = {}) {
   const routes = []
+  const trace = { legacyRejectionCalls: 0 }
   const services = {
     webServer: {
       register(spec) {
@@ -1443,16 +1675,27 @@ async function setupVersionRoute() {
         return () => {}
       },
     },
-    connection: { requestRejection: () => undefined },
+    // Kept only to detect accidental use of the removed shim in a regression test.
+    connection: { requestRejection() { trace.legacyRejectionCalls += 1; return undefined } },
+    ...extraServices,
   }
-  const { ctx } = makeFakeCtx({ serviceAvailable: false, services })
+  const { settings, calls: settingsCalls } = makeFakeSettings([
+    ...llmRow({ mock: { retryPolicy: structuredClone(PRESETS.normal) } }),
+    { ns: 'llm-deepseek', revision: 4, value: { retryPolicy: structuredClone(PRESETS.normal) } },
+  ])
+  const { ctx } = makeFakeCtx({ serviceAvailable, settings, services })
   await apply(ctx, { patience: 'normal' })
+  return { routes, trace, settingsCalls }
+}
+
+async function setupVersionRoute() {
+  const { routes } = await setupRoutes()
   const route = routes.find((item) => item.path === '/api/auto-retry/version')
   assert.ok(route, '必须注册 /api/auto-retry/version')
   return route
 }
 
-async function callRoute(route, url, method = 'GET') {
+async function callRoute(route, url, method = 'GET', peer = { principal: { kind: 'owner' } }) {
   const res = {
     statusCode: 0,
     headers: {},
@@ -1464,9 +1707,90 @@ async function callRoute(route, url, method = 'GET') {
       this.body = body ?? ''
     },
   }
-  await route.handler({ method, url }, res)
+  await route.handler({ method, url }, res, peer)
   return { status: res.statusCode, body: JSON.parse(res.body) }
 }
+
+await test('HTTP routes：三个路由都声明 required auth 且不调用旧 rejection shim', async () => {
+  const { routes, trace, settingsCalls } = await setupRoutes({
+    modelController: { async catalog() { return { groups: [], failures: [], default: {} } } },
+  }, { serviceAvailable: true })
+  assert.equal(routes.length, 3)
+  assert.deepEqual(routes.map((route) => route.auth), ['required', 'required', 'required'])
+  for (const route of routes) {
+    const method = route.path.endsWith('/apply') ? 'POST' : 'GET'
+    const result = await callRoute(route, route.path, method)
+    assert.equal(result.status, 200, `an admitted owner must reach ${route.path}`)
+    assert.equal(result.body.ok, true)
+  }
+  assert.equal(settingsCalls.mutate.length, 2, 'the admitted apply route reaches both settings namespaces')
+  assert.equal(trace.legacyRejectionCalls, 0, 'WebServer auth replaces requestRejection')
+})
+
+await test('HTTP routes：只有已认证 owner Peer 可应用设置或读取插件路由', async () => {
+  let catalogReads = 0
+  const originalFetch = globalThis.fetch
+  let versionFetches = 0
+  globalThis.fetch = async () => {
+    versionFetches += 1
+    throw new Error('unauthorized request must not fetch version tags')
+  }
+  try {
+    const { routes, settingsCalls } = await setupRoutes({
+      modelController: { async catalog() { catalogReads += 1; return { groups: [], failures: [], default: {} } } },
+    }, { serviceAvailable: true })
+    for (const route of routes) {
+      const method = route.path.endsWith('/apply') ? 'POST' : 'GET'
+      const url = route.path + (route.path.endsWith('/version') ? '?check=1' : '')
+      const noPeer = await callRoute(route, url, method, null)
+      assert.equal(noPeer.status, 401, `missing Peer must be rejected: ${route.path}`)
+      assert.equal(noPeer.body.code, 'unauthorized')
+      const reader = await callRoute(route, url, method, { principal: { kind: 'reader' } })
+      assert.equal(reader.status, 403, `non-owner Peer must be denied: ${route.path}`)
+      assert.equal(reader.body.code, 'forbidden')
+    }
+    assert.equal(settingsCalls.mutate.length, 0)
+    assert.equal(catalogReads, 0)
+    assert.equal(versionFetches, 0)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+await test('模型目录：优先使用 modelController.catalog 并保留返回字段', async () => {
+  const catalog = { groups: [{ id: 'p', name: 'Provider', models: [{ id: 'm', name: 'Model' }] }], failures: [{ id: 'bad', message: 'unavailable' }], default: { provider: 'p', model: 'm' } }
+  const { routes } = await setupRoutes({
+    modelController: { async catalog() { return catalog } },
+    sessionController: { modelCatalog() { throw new Error('legacy API must not run') } },
+  })
+  const route = routes.find((entry) => entry.path.endsWith('/catalog'))
+  const result = await callRoute(route, route.path)
+  assert.equal(result.status, 200)
+  assert.deepEqual(result.body, { ok: true, ...catalog })
+})
+
+await test('模型目录：仅当新入口缺席时回退到 sessionController.modelCatalog', async () => {
+  const catalog = { groups: [{ id: 'old', models: [{ id: 'm' }] }], default: { provider: 'old', model: 'm' } }
+  const { routes } = await setupRoutes({ sessionController: { async modelCatalog() { return catalog } } })
+  const route = routes.find((entry) => entry.path.endsWith('/catalog'))
+  const result = await callRoute(route, route.path)
+  assert.equal(result.status, 200)
+  assert.deepEqual(result.body.groups, catalog.groups)
+})
+
+await test('模型目录：新入口报错不得静默调用旧入口，两者缺席返回503', async () => {
+  const { routes } = await setupRoutes({
+    modelController: { async catalog() { throw new Error('catalog failed') } },
+    sessionController: { modelCatalog() { throw new Error('unexpected fallback') } },
+  })
+  const route = routes.find((entry) => entry.path.endsWith('/catalog'))
+  const failure = await callRoute(route, route.path)
+  assert.equal(failure.status, 500)
+  assert.match(failure.body.error, /catalog failed/)
+  const { routes: absentRoutes } = await setupRoutes()
+  const absent = absentRoutes.find((entry) => entry.path.endsWith('/catalog'))
+  assert.equal((await callRoute(absent, absent.path)).status, 503)
+})
 
 await test('版本路由：不检查时只回当前版本，不联网', async () => {
   const route = await setupVersionRoute()
@@ -1540,5 +1864,3 @@ if (failures.length > 0) {
 } else {
   console.log(`\n${passed} passed`)
 }
-
-
