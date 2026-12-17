@@ -18,6 +18,9 @@ issue for a vulnerability before it is triaged.
   - `POST /api/auto-retry/apply`
   - `GET /api/auto-retry/catalog`
   - `GET /api/auto-retry/version`
+- Every route declares WebServer `auth: 'required'` and additionally checks the
+  admitted Peer's owner principal before touching settings, catalog or version
+  requests. No legacy `connection.requestRejection()` shim is used.
 - The Host reads the public GitHub tag list only when a user presses **Check for
   updates**, and only to report a version. It never downloads, executes, or
   installs anything from that response, and it keeps the result in memory only
