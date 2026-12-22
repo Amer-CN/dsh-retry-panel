@@ -42,8 +42,9 @@ DSH 自带的 `dsh-llm-retry` 默认只重试 **5 次、总共约 16 秒**（500
 命名空间的顶层 `retryPolicy`。
 
 ```text
-retryableCodes: EMPTY_RESPONSE, MALFORMED_RESPONSE, RATE_LIMIT, QUOTA, SERVER,
-                TIMEOUT, TRANSPORT, STREAM_CLOSED, PI_AI_ERROR, UNKNOWN
+retryableCodes: EMPTY_RESPONSE, MALFORMED_RESPONSE, INVALID_TOOL_ARGUMENTS,
+                RATE_LIMIT, QUOTA, SERVER, TIMEOUT, TRANSPORT, STREAM_CLOSED,
+                PI_AI_ERROR, UNKNOWN
 backoff:        1s 起、60s 封顶、±20% 抖动
 ```
 
@@ -101,7 +102,7 @@ backoff:        1s 起、60s 封顶、±20% 抖动
 - 按顺序尝试；成功一轮后回到第一个备用
 - 列表用完就保持当前模型继续，不会无限换模型
 - 切换只影响本会话的下一轮请求，不改你的全局默认模型
-- 目录来自 `sessionController.modelCatalog()`；万一宿主不提供，才退回手输
+- 目录来自 `modelController.catalog()`（旧支持版本回退 `sessionController.modelCatalog()`）；不可用时退回手输
   `服务商/模型名#推理强度`
 - 失败过的备用模型会进入冷却（默认 5 分钟，内存表，重启清空）；
   冷却期内不再切到它，可用高级配置 `healthCooldownSec` 调整
@@ -112,7 +113,7 @@ backoff:        1s 起、60s 封顶、±20% 抖动
 原来的实时监听已经错过了它。插件启动 2 秒后会：
 
 - 通过 `sessionController.list()` 枚举最近 10 分钟内活跃的持久会话
-- 跳过正在运行、子智能体、以及当前已加载的会话
+- 跳过正在运行与子智能体会话；已加载但空闲的终态错误会话可以复用，避免被官方恢复先加载后漏扫
 - 用 `sessionQuery.readSession()` 读日志（DSH ≥ 0.2.2；旧宿主回退
   `sessionController.inspect()`），找最后一个 `turn/end` 或未收尾的 `turn/start`
 - 对可恢复的失败（或孤儿回合）调用 `resolveAgent()` 唤醒会话，再补一次继续
@@ -267,11 +268,13 @@ v0.5.1 按 DSH Design System 的官方几何重做了一遍设置卡，不再是
 
 ## 兼容
 
-- DSH `0.2.2-rc.5`（2026-12-08；服务端 55 + 版本 5 + 客户端 17 全绿）
+- DSH `0.3.0-rc.3`（2026-12 适配；服务端 67 + 版本 5 + 客户端 17 全绿；安装版 WebServer/Connection/ModelController/llm-retry 隔离契约 smoke 通过；真实桌面 UI 与模型请求未测试）
+- 当前 `0.6.10`：适配 WebServer `auth: required` + owner Peer、`modelController.catalog()`，
+  新增 `INVALID_TOOL_ARGUMENTS`，并将 open/interrupted 冷恢复交给官方 session-auto-resume。
 - 当前 `0.6.9` 修复 HMR transaction 上下文传播导致的补缺失败，并以 settings revision CAS
   防止旧自动策略覆盖手工配置；namespace 读取/写入不完整时返回失败并保留客户端重试入口。
 - 当前 `0.6.8`：设置卡底部显示版本，可手动「检查更新」（只读 GitHub tags，不自动联网）
-- 当前 `0.6.7`：逐个 provider 补缺策略；死磕预算改为可读的 999
+- 此前 `0.6.7`：逐个 provider 补缺策略；死磕预算改为可读的 999
 - 当前 `0.6.6` 修复 `CONTENT_REFUSED` 永久错误分类、`STREAM_CLOSED` 重试、
   死磕档安全性、自动继续来源/人工重置、设置保存副作用与备用模型解析
 - DSH `0.2.2-rc.3`（2026-11-14 复检；设置卡/图标/重试/故障转移/冷恢复均通过）
@@ -279,7 +282,7 @@ v0.5.1 按 DSH Design System 的官方几何重做了一遍设置卡，不再是
   `sessionQuery.readSession()`，旧入口保留回退，见 AGENTS 的 0.6.3）
 - DSH `0.2.1-rc.5`（2026-10-30 实测；设置、事件、路由与模型目录 API 全部未变，
   无需改代码）
-- `0.2.1-rc.1` 起可用（见 `package.json` 的 `dsh.engines.dsh`）；设置导航图标
+- `0.2.2-rc.2` 起可用（见 `package.json` 根 `engines.dsh`）；设置导航图标
   需要 DSH `0.2.2+`，更老的宿主只显示默认齿轮
 - 需要 `settings` / `configEditor` 的 profile（desktop / web）；headless 下静默跳过
 - 插件零外部运行时依赖（除 `@deepseek-ai/schemastery`）
@@ -292,6 +295,8 @@ v0.5.1 按 DSH Design System 的官方几何重做了一遍设置卡，不再是
 - 故障转移需要显式填写备用模型，不会自动枚举全部已配置模型；
   路由健康表只在内存里（重启清空），也没有“请求前预判绕行”
 - 冷会话扫描只看最近 10 分钟、最多 5 个会话，不会翻很久以前的旧账
+- 若官方 `session-auto-resume` 已挂载，open/interrupted 冷恢复由官方负责；插件仍接手终态可恢复错误。
+  已有 provider 自定义 `retryableCodes` 不会被新预设自动覆盖；升级时需自行追加 `INVALID_TOOL_ARGUMENTS`，或明确选择重新应用整档策略。
 - 没有做弹窗/看板、按错误码的自定义触发矩阵
 
 ## 我们参考了谁
@@ -328,7 +333,7 @@ npm test
   `settings.section.icon`，渲染设置卡片和导航图标
 - `icon.svg`：插件面板图标（包清单 `icon` 字段）
 - `cordis.patch.yml`：bundle patch，只插入 `auto-retry` 一行
-- `tests/`：不启动 DSH 的离线测试（服务端 48 项、客户端 16 项）
+- `tests/`：离线回归测试（服务端 67 项、版本 5 项、客户端 17 项）；`test:runtime` 另用安装版宿主做隔离 smoke
 
 没有构建步骤；`lib/*.js` 就是发布产物。
 

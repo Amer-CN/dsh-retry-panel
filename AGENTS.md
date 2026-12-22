@@ -11,7 +11,7 @@ DeepSeek Harness（DSH）插件：设置里的「断线重试」卡片。
 卡住检测 + 备用模型故障转移 / 推理强度下拉。
 
 - 仓库：https://github.com/Amer-CN/dsh-retry-panel
-- 当前版本：`0.6.9`；测试基线：服务端 55 + 版本 5 + 客户端 17，全套用 `npm test`。
+- 当前版本：`0.6.10`；测试基线：服务端 67 + 版本 5 + 客户端 17，全套用 `npm test`。
 - License：MIT
 - 无构建步骤：`lib/*.js` 就是发布产物
 
@@ -30,7 +30,7 @@ scripts/retro-metrics.ps1 复盘提交与返工热点的可重跑统计脚本
 
 ## 环境
 
-- Windows，当前安装 DSH `0.2.2-rc.5`（桌面端走 nightly 通道，升级频繁；升级后按「DSH 升级复检」跑一遍）
+- Windows，当前安装 DSH `0.3.0-rc.3`（桌面端走 nightly 通道，升级频繁；升级后按「DSH 升级复检」跑一遍）
 - Node.js 24（本机 `D:\Program Files\nodejs\node.exe`）
 - 测试依赖 `@deepseek-ai/schemastery@3.18.5`。不想让 pnpm 联网下载时，可把 junction
   指到任意 3.18.5 副本（例如 `.work\pkg\node_modules\@deepseek-ai\schemastery`）：
@@ -48,6 +48,8 @@ node tests/server.test.mjs
 node tests/client.test.mjs
 # 或
 npm test
+# 安装版 DSH 0.3.0-rc.3 的隔离宿主契约 smoke（不访问用户 profile）
+npm run test:runtime
 ```
 
 ## 本地真机测试
@@ -77,7 +79,7 @@ node .work\lab\mock-server.mjs
 
 桌面端是 nightly 通道，客户端更新频繁。每次 DSH 升级后按这套最小核查（约 10 分钟）：
 
-1. `npm test`：服务端 55 + 版本 5 + 客户端 17 必须全绿。
+1. `npm test`：服务端 67 + 版本 5 + 客户端 17 必须全绿。
 2. 用上面的 devtest 启动 rc.X，跑 `--dump-config`：确认 `- id: auto-retry` 条目、
    config 与 `permissions` 都在，退出码 0。
 3. 打开启动日志里的 `?token=` 地址 → 设置 → 断线重试：卡片能渲染、改档能保存，
@@ -89,8 +91,8 @@ node .work\lab\mock-server.mjs
    `settings.describe/mutate/configure`、`settings/document-updated`、
    `slots` + `configForms`（卡片/导航图标注册）、`readPluginMeta()` + `iconOf()`
    （插件面板图标）、`agents` 事件与 `steer/followup`、
-   `webServer.register`、`connection.requestRejection`、
-   `sessionController.modelCatalog / .list / .resolveAgent`、
+   `webServer.register` 的 `auth` 与 owner Peer、
+   `modelController.catalog / sessionController.list / .resolveAgent`、
    选型入口（0.2.2 起是 `agent.model.select`）、
    冷会话事件读取（0.2.2 起是 `sessionQuery.readSession`）。
    注意：这些被删的 API 都是**静默降级**（守卫处直接 return 或 logger.warn），
@@ -151,7 +153,7 @@ rc.5 → 0.2.2-rc.1 的复检结论：**需要适配**。上游这次不是静�
 - 冷会话扫描只覆盖最近 10 分钟、最多 5 个
 - 路由健康表只在内存，重启清空；没有请求前预判绕行
 - 没有弹窗/看板、按错误码自定义触发矩阵
-- 备用模型目录依赖 `sessionController.modelCatalog()`，宿主不提供时退回手输
+- 备用模型目录优先 `modelController.catalog()`，缺席时兼容 `sessionController.modelCatalog()`；都不可用时退回手输
 - 同步读会话事件（`snapshotEvents` / `eventAt`）在宿主 rc.5 均被标 deprecated；
   等上游给出同步等价替代（投影/订阅）后再迁移，现有逻辑属于宿主允许「暂不迁移」的范围
 
@@ -225,6 +227,23 @@ DSH 0.2.2 起插件元数据和设置导航都能带自定义图标，两处走�
 - 触碰 provider 补缺、settings 写入或 HMR 调度时，回归测试必须覆盖 ALS 传播和 revision 冲突。
   真实踩坑：普通 timer/mock mutate 测试全绿，桌面 profile 的 Magpie provider 仍回落到 `(5/5)`；
   过期自动写还可能覆盖用户排队中的手工策略。
+
+## 0.6.10 DSH 0.3 适配（2026-12-17）
+
+- DSH `0.3.0-rc.3` 的 `/api/auto-retry/*` 路由使用 `auth: required`，且 handler
+  继续只允许 owner Peer；移除旧 `connection.requestRejection()` 依赖。
+- 备用模型目录优先使用 `modelController.catalog()`；缺少新服务时才回退旧的
+  `sessionController.modelCatalog()`。
+- `INVALID_TOOL_ARGUMENTS` 加入四档显式 retryable codes；desktop 的 13 个 pi-ai
+  provider 和 `llm-deepseek` 只追加该码，预算、退避和其他 codes 不变。
+- 官方 `session-auto-resume` 存在时，插件冷扫描跳过 open/interrupted Session，避免重复
+  发送继续；插件仍恢复终态可恢复错误。无官方服务时保留旧行为。
+- 测试：服务端 67 + 版本 5 + 客户端 17；`npm run test:runtime` 使用安装版 WebServer、
+  Connection、模型目录和官方执行器通过真实 loopback HTTP 验证；不读取生产凭据或 profile。
+  真实桌面 UI、模型网络请求与整机重启仍未执行，不得将它们记成已验证。
+- 触碰恢复状态机时，必须覆盖完整周期而非只断言「发了一次继续」：本轮曾在 stop
+  后直接 return 导致旧 streak 污染下一条人工任务；另一个外层取消标志曾禁用重注入后的
+  新扫描。现有成功后再失败、持久历史重建、卸载与重新注入测试必须保留，并核对安装版事件形状。
 
 ## 0.6.8 更新提示（2026-12-03）
 

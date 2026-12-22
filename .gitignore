@@ -1,5 +1,6 @@
 node_modules/
 .work/
+.worktrees/
 *.log
 .DS_Store
 Thumbs.db
