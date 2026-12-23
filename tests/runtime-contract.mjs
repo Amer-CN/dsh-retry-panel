@@ -45,15 +45,21 @@ try {
     assert.equal(patches[0].insert[0].id, 'auto-retry', 'existing config namespace must stay stable')
     assert.equal(patches[0].insert[0].name, '@amer994/dsh-auto-retry')
     const resolution = await createRuntimeResolution({ installAnchor, profile, home: temporaryHome })
+    assert.ok(resolution.localPackageNames.includes(alias), `${alias}: the profile alias must be present in the runtime table`)
+    const resolvedEntry = resolution.entries.find((entry) => entry.name === manifest.name && entry.scope === 'profile')
+    if (alias !== manifest.name) {
+      assert.ok(resolvedEntry, `${alias}: app-boot must retain the scoped package in profile resolution`)
+      assert.equal(await realpath(resolvedEntry.packageDir), await realpath(packageDir))
+    }
     const selected = alias === manifest.name
       ? path.join(dir, 'node_modules', manifest.name)
-      : resolution.entries.find((entry) => entry.name === manifest.name)?.packageDir
+      : resolvedEntry.packageDir
     assert.ok(selected, `${alias}: scoped entry must resolve even under the old link alias`)
     assert.equal(await realpath(selected), await realpath(packageDir))
     const resolvedPlugin = await import(pathToFileURL(path.join(selected, manifest.main)).href)
     assert.equal(resolvedPlugin.name, 'auto-retry')
   }
-  console.log('PASS scoped package and legacy link alias: same Host entry and auto-retry settings namespace')
+  console.log('PASS isolated app-boot profile/runtime table: scoped Host package, legacy link alias, stable auto-retry entry id; Host entry imported by resolved path')
 } finally {
   assert.equal(path.dirname(temporaryHome), path.resolve(tmpdir()))
   assert.ok(path.basename(temporaryHome).startsWith('dsh-retry-contract-'))

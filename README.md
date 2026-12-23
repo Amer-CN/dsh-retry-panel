@@ -169,8 +169,9 @@ backoff:        1s 起、60s 封顶、±20% 抖动
 
 > 自 `0.6.11` 起，npm 包名是 **`@amer994/dsh-auto-retry`**。未加作用域的
 > `dsh-auto-retry` 属于另一位作者，不是本仓库发布的包，请勿按该 npm 名称安装。
-> 配置条目仍为 `auto-retry`，不改 API 路由或设置字段。旧的本地 `link:` 别名
-> 已在 DSH `0.4.0-alpha.1` 的隔离加载测试中验证，无需手改生产 profile。
+> 配置条目仍为 `auto-retry`，不改 API 路由或设置字段。旧的本地 `link:` 别名和新的
+> npm 作用域名已用 DSH `0.4.0-alpha.1` 隔离 profile/runtime 解析表核对，解析出的 Host
+> 入口也可导入；这不是另一套 Loader、Client registry 或生产桌面 profile 的完整加载验收。
 
 推荐在 DSH 中按 npm 包名安装（发布 `0.6.11` 后可用）：
 

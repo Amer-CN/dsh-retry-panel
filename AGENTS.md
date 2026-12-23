@@ -238,7 +238,7 @@ DSH 0.2.2 起插件元数据和设置导航都能带自定义图标，两处走�
 - 只读判断包含 `writable:false`；外部 hook（含账号登出）不触发 watchdog 继续，成功后自身 watchdog 仍能恢复。
 - runtime fixture 为 catalog 提供 Context.get；认证使用 connection.authentication 属性；按真实执行器事件选择新旧 payload，成功 stop/tool-calls/max-tokens 不重试。
 - npm 改为自有作用域 `@amer994/dsh-auto-retry`，Host 行和客户端模块使用相同包名；稳定条目 id 和 Config namespace 仍为 `auto-retry`。
-- 安装版隔离 profile 验证旧 `dsh-auto-retry` link 别名与新作用域安装均能解析同一插件；不手改生产 profile、不改变其安装渠道。
+- 安装版隔离 profile/runtime 表验证旧 `dsh-auto-retry` link 别名与新作用域条目指向同一 Host 包目录，Host 入口可通过解析出的路径导入；未验证另一套实际 Loader 或 Client registry 加载，也未手改生产 profile、不改变其安装渠道。
 - 当前门禁共 97 项（73+5+19）。仅当前安装版重新实测，声明下限 `>=0.2.2-rc.2` 不变；UI截图、真实模型请求、整机重启仍未验收。
 
 ## 0.6.10 DSH 0.3 适配（2026-12-17）
