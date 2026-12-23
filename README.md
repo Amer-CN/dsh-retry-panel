@@ -173,7 +173,7 @@ backoff:        1s 起、60s 封顶、±20% 抖动
 > npm 作用域名已用 DSH `0.4.0-alpha.1` 隔离 profile/runtime 解析表核对，解析出的 Host
 > 入口也可导入；这不是另一套 Loader、Client registry 或生产桌面 profile 的完整加载验收。
 
-推荐在 DSH 中按 npm 包名安装（发布 `0.6.11` 后可用）：
+在 DSH 中按自有 npm 包名安装 `0.6.11`：
 
 ```sh
 dsh plugin --profile desktop add @amer994/dsh-auto-retry@0.6.11
