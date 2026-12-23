@@ -731,9 +731,17 @@ await test('decideTurnAction：成功重置 / 失败继续 / 用户停止不继�
   assert.equal(decideTurnAction({ kind: 'max-tokens' }, base), 'continue')
   assert.equal(decideTurnAction({ kind: 'max-tokens' }, { ...base, continueOnMaxTokens: false }), 'none')
   assert.equal(decideTurnAction({ kind: 'aborted', reason: { kind: 'user' } }, base), 'none')
-  assert.equal(decideTurnAction({ kind: 'aborted', reason: { kind: 'hook' } }, { ...base, idleWatchdog: true }), 'continue')
+  assert.equal(decideTurnAction({ kind: 'aborted', reason: { kind: 'hook', reason: 'auto-retry: idle watchdog' } }, { ...base, idleWatchdog: true }), 'continue')
   assert.equal(decideTurnAction({ kind: 'aborted', reason: { kind: 'hook' } }, { ...base, idleWatchdog: false }), 'none')
   assert.equal(decideTurnAction({ kind: 'interrupted' }, base), 'none')
+})
+
+await test('decideTurnAction：账号登出和其他 hook 不得被当作自身看门狗', () => {
+  const settings = { autoContinue: true, continueOnMaxTokens: true, idleWatchdog: true }
+  for (const reason of [undefined, 'deepseek-account/signed-out', 'other-plugin', 'auto-retry: idle watchdog extra']) {
+    assert.equal(decideTurnAction({ kind: 'aborted', reason: { kind: 'hook', reason } }, settings), 'none')
+  }
+  assert.equal(decideTurnAction({ kind: 'aborted', reason: { kind: 'hook', reason: 'auto-retry: idle watchdog' } }, { ...settings, autoContinue: false }), 'none')
 })
 
 await test('isPermanentFailure：认证/额度/上下文/模型不存在为永久，网络类为临时', () => {
@@ -956,6 +964,18 @@ await test('auto-continue：截断回合按开关继续；用户手动停止后�
   emit({ id: agent.id }, { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'RATE_LIMIT' } } } })
   await sleep(20)
   assert.equal(agent.followups.length, 2, '成功回合后恢复自动继续')
+})
+
+await test('auto-continue：账号登出不发送继续，自身 watchdog 仍可恢复', async () => {
+  const { agent, emit } = await setupAutoContinue({ idleWatchdog: true })
+  emit({ id: agent.id }, { type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'deepseek-account/signed-out' } } } })
+  await sleep(20)
+  assert.equal(agent.followups.length, 0, '账号登出必须保持停止')
+  // 外部取消会锁住当前失败段；成功的新任务才恢复自动继续。
+  emit({ id: agent.id }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  emit({ id: agent.id }, { type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'auto-retry: idle watchdog' } } } })
+  await sleep(20)
+  assert.equal(agent.followups.length, 1, '自身超时仍应发一次继续')
 })
 
 await test('auto-continue：人工消息取消待发；自身「继续」回显不取消', async () => {

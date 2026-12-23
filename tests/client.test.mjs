@@ -659,6 +659,35 @@ test('只读：status 不是 ready 时显示只读提示，选项与保存都禁
   renderer.unmount()
 })
 
+test('只读：ready 但 writable=false 时所有编辑控件禁用', async () => {
+  const scope = makeScope({ ...READY('normal', 1), writable: false })
+  const { renderer, tree, applied } = setup(scope)
+  assert.ok(textOf(tree).includes('当前连接不能修改设置（只读模式）'))
+  for (const button of radioButtons(tree)) assert.equal(button.props.disabled, true)
+  const inputs = findAll(tree, (element) => ['input', 'textarea', 'select'].includes(element.type))
+  assert.ok(inputs.length > 0)
+  for (const input of inputs) assert.equal(input.props.disabled, true)
+  assert.equal(saveButton(tree).props.disabled, true)
+  await saveButton(tree).props.onClick()
+  assert.equal(scope.mutateCalls.length, 0)
+  assert.equal(applied.length, 0)
+  renderer.unmount()
+})
+
+test('只读：有未保存草稿时权限被收回也不得保存或应用 provider', async () => {
+  const scope = makeScope({ ...READY('normal', 1), writable: true })
+  const { renderer, tree, applied } = setup(scope)
+  radioButtons(tree)[1].props.onClick()
+  assert.equal(saveButton(renderer.render()).props.disabled, false)
+  scope.push({ ...READY('normal', 2), writable: false })
+  const next = renderer.render()
+  assert.equal(saveButton(next).props.disabled, true)
+  await saveButton(next).props.onClick()
+  assert.equal(scope.mutateCalls.length, 0)
+  assert.equal(applied.length, 0)
+  renderer.unmount()
+})
+
 test('订阅：宿主推送新快照后卡片跟着刷新', () => {
   const scope = makeScope(READY('normal', 1))
   const { renderer, tree } = setup(scope)
