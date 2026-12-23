@@ -3,8 +3,9 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { readFile } from 'node:fs/promises'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import * as plugin from '../lib/index.js'
 
 assert.ok(process.env.DSH_INSTALL_DIR, 'DSH_INSTALL_DIR must select the installation under test')
@@ -14,7 +15,7 @@ const { Context, Service } = await installed('@deepseek-ai/cordis')
 const { WebServer } = await installed('@deepseek-ai/dsh-host-webserver')
 const connectionPlugin = await installed('@deepseek-ai/dsh-client-connection')
 const { ModelController } = await installed('@deepseek-ai/dsh-api-settings-controller')
-const { evaluatePluginCompatibility, getDshRuntimeVersion } = await installed('@deepseek-ai/dsh-app-boot')
+const { createRuntimeResolution, evaluatePluginCompatibility, getDshRuntimeVersion, loadProfileDirectory, readBundlePatches } = await installed('@deepseek-ai/dsh-app-boot')
 const { resolveRetryPolicy, AssistantStreamAccumulator } = await installed('@deepseek-ai/dsh-llm')
 const retryExecutor = await installed('@deepseek-ai/dsh-llm-retry')
 const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
@@ -23,6 +24,41 @@ assert.notEqual(evaluatePluginCompatibility(manifest, {}, '0.2.2-rc.1'), undefin
 assert.equal(evaluatePluginCompatibility(manifest, {}, '0.2.2-rc.2'), undefined)
 assert.equal(evaluatePluginCompatibility(manifest, {}, '0.3.0-rc.3'), undefined)
 console.log(`PASS manifest gate: DSH ${getDshRuntimeVersion()}`)
+
+// Renaming the npm package must not require editing the user's old link alias.
+// Only two fresh fixture profiles are written; no existing profile is opened.
+const temporaryHome = await mkdtemp(path.join(tmpdir(), 'dsh-retry-contract-'))
+try {
+  const packageDir = fileURLToPath(new URL('..', import.meta.url))
+  const installAnchor = path.join(process.env.DSH_INSTALL_DIR, 'package.json')
+  for (const alias of ['dsh-auto-retry', '@amer994/dsh-auto-retry']) {
+    const dir = path.join(temporaryHome, 'profiles', alias === 'dsh-auto-retry' ? 'legacy' : 'scoped')
+    const link = path.join(dir, 'node_modules', alias)
+    await mkdir(path.dirname(link), { recursive: true })
+    await symlink(packageDir, link, process.platform === 'win32' ? 'junction' : 'dir')
+    await writeFile(path.join(dir, 'package.json'), JSON.stringify({
+      private: true, dependencies: { [alias]: `link:${packageDir}` }, dsh: { profile: { bundles: [alias] } },
+    }))
+    const profile = loadProfileDirectory('runtime-contract', dir, installAnchor)
+    assert.deepEqual(profile.skippedBundles, [])
+    const patches = readBundlePatches('runtime-contract', { dir, installAnchor }, profile)
+    assert.equal(patches[0].insert[0].id, 'auto-retry', 'existing config namespace must stay stable')
+    assert.equal(patches[0].insert[0].name, '@amer994/dsh-auto-retry')
+    const resolution = await createRuntimeResolution({ installAnchor, profile, home: temporaryHome })
+    const selected = alias === manifest.name
+      ? path.join(dir, 'node_modules', manifest.name)
+      : resolution.entries.find((entry) => entry.name === manifest.name)?.packageDir
+    assert.ok(selected, `${alias}: scoped entry must resolve even under the old link alias`)
+    assert.equal(await realpath(selected), await realpath(packageDir))
+    const resolvedPlugin = await import(pathToFileURL(path.join(selected, manifest.main)).href)
+    assert.equal(resolvedPlugin.name, 'auto-retry')
+  }
+  console.log('PASS scoped package and legacy link alias: same Host entry and auto-retry settings namespace')
+} finally {
+  assert.equal(path.dirname(temporaryHome), path.resolve(tmpdir()))
+  assert.ok(path.basename(temporaryHome).startsWith('dsh-retry-contract-'))
+  await rm(temporaryHome, { recursive: true, force: true })
+}
 
 const memory = {
   mutations: 0,
@@ -48,6 +84,7 @@ class Catalog extends Service {
     // Real production catalog method, with only the model discovery boundary
     // substituted. No real provider endpoint or credential store is consulted.
     return ModelController.prototype.catalog.call({ ctx: {
+      get: () => undefined,
       agentDefaultModel: { currentSelection: () => ({ provider: 'synthetic', model: 'm' }) },
       llm: {
         listProviders: () => [{ id: 'synthetic', name: 'Test provider' }],
@@ -67,7 +104,7 @@ try {
     const connection = ctx.get('connection')
     const owner = connection.createPeer({ principal: { kind: 'owner' } })
     const reader = connection.createPeer({ principal: { kind: 'runtime-test-reader' } })
-    return ctx['connection.authentication'].register({
+    return connection.authentication.register({
       authenticate(request) {
         const headers = request.headers
         const value = headers instanceof Headers ? headers.get('authorization') : headers.authorization
@@ -76,7 +113,7 @@ try {
         return undefined
       },
     })
-  }, { inject: ['connection', 'connection.authentication'] }))
+  }, { inject: ['connection', 'connection:authentication'] }))
   await root.plugin(plugin, { patience: 'long', scanOnBoot: false })
   const origin = root.get('webServer').getOrigin()
   const send = async (endpoint, kind, options = {}) => fetch(origin + '/api/auto-retry/' + endpoint, {
@@ -125,25 +162,44 @@ try {
 
 async function executeRetry(preset) {
   const events = []
-  let handler, definition, state = {}
+  let handler, eventName, definition, state = {}
   const dispose = []
   const session = { append(type, data) { events.push({ type, data }); state = definition.apply(state, { type, data }) } }
   const ctx = {
     fiber: { uid: 1 }, logger: { warn() {} },
-    on(name, listener) { assert.equal(name, 'agent/request-error'); handler = listener; return () => {} },
+    on(name, listener) {
+      assert.ok(['agent/request-error', 'agent/request-finish'].includes(name), `unknown retry contract: ${name}`)
+      assert.equal(handler, undefined, 'retry executor should register one recovery listener')
+      eventName = name
+      handler = listener
+      return () => {}
+    },
     effect(run) { dispose.push(run()) },
     sessionProjections: { async register(def) { definition = def; return { stateOf: () => state } } },
   }
   await retryExecutor.apply(ctx, {}, { random: () => 0.5 })
   try {
     const policy = { ...resolveRetryPolicy(plugin.PRESETS[preset]), initialDelayMs: 1, maxDelayMs: 1 }
+    const failure = { code: 'INVALID_TOOL_ARGUMENTS', message: 'synthetic invalid tool JSON' }
+    const base = { agent: { session }, turn: 1, step: 1, retryPolicy: policy, signal: new AbortController().signal }
     const result = await handler({
-      agent: { session }, turn: 1, step: 1, provider: 'synthetic',
-      failure: { code: 'INVALID_TOOL_ARGUMENTS', message: 'synthetic invalid tool JSON' },
-      retryPolicy: policy, signal: new AbortController().signal,
+      ...base,
+      ...(eventName === 'agent/request-finish'
+        ? { config: { provider: 'synthetic' }, reason: { kind: 'error', failure } }
+        : { provider: 'synthetic', failure }),
     }, async () => undefined)
     assert.equal(result?.kind, preset === 'off' ? undefined : 'retry', preset)
     assert.equal(events.filter((event) => event.type === 'llm/retry').length, preset === 'off' ? 0 : 1, preset)
+    if (eventName === 'agent/request-finish') {
+      for (const kind of ['stop', 'tool-calls', 'max-tokens']) {
+        const before = events.length
+        let downstream = 0
+        const success = await handler({ ...base, config: { provider: 'synthetic' }, reason: { kind } }, async () => { downstream += 1 })
+        assert.equal(success, undefined, `${preset}/${kind} must not retry`)
+        assert.equal(downstream, 1, `${preset}/${kind} must pass through`)
+        assert.equal(events.length, before, `${preset}/${kind} must not append retry events`)
+      }
+    }
   } finally {
     for (const cleanup of dispose) await cleanup()
   }

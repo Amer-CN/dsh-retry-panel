@@ -4,7 +4,7 @@
 # 并在 settings.section.icon 上注册同 id 的导航图标。
 - insert:
     - id: auto-retry
-      name: 'dsh-auto-retry'
+      name: '@amer994/dsh-auto-retry'
       # DSH STORE 权限声明：浏览器只请求同源 /api/auto-retry/*。
       # 不读写文件、不持久化、不使用凭据。
       permissions:

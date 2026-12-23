@@ -52,7 +52,7 @@ function loadClient(react, options = {}) {
   vm.runInContext(SOURCE, context, { filename: CLIENT_PATH })
 
   assert.equal(loaded.length, 1, '__ModuleLoader__.load 应被调用一次')
-  assert.equal(loaded[0].id, 'dsh-auto-retry', '客户端条目 id')
+  assert.equal(loaded[0].id, '@amer994/dsh-auto-retry', '客户端条目 id 必须匹配 npm 包名')
   assert.ok(exportsValue !== null && typeof exportsValue === 'object', 'factory 应返回 exports')
   return exportsValue
 }

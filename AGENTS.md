@@ -1,6 +1,7 @@
 # dsh-auto-retry 项目说明
 
-这是 **canonical 仓库**，也是桌面端 DSH 实际加载的插件目录。
+canonical 目录是 `F:\AIXM\DSH-Plugins\dsh-auto-retry`，也是桌面端 DSH 实际加载的插件目录；
+其 `.worktrees/` 下的隔离工作树并非现役加载源。修改先隔离验证，再合入 canonical。
 以后维护、修复、升级请直接把这个文件夹作为项目打开，不要在
 `F:\AIXM\PC-GL` 里开会话；PC-GL 只是早期临时工作区。
 
@@ -11,7 +12,7 @@ DeepSeek Harness（DSH）插件：设置里的「断线重试」卡片。
 卡住检测 + 备用模型故障转移 / 推理强度下拉。
 
 - 仓库：https://github.com/Amer-CN/dsh-retry-panel
-- 当前版本：`0.6.10`；测试基线：服务端 67 + 版本 5 + 客户端 17，全套用 `npm test`。
+- 当前版本：`0.6.11`；npm 包名 `@amer994/dsh-auto-retry`；测试基线：服务端 73 + 版本 5 + 客户端 19，全套用 `npm test`。
 - License：MIT
 - 无构建步骤：`lib/*.js` 就是发布产物
 
@@ -30,7 +31,7 @@ scripts/retro-metrics.ps1 复盘提交与返工热点的可重跑统计脚本
 
 ## 环境
 
-- Windows，当前安装 DSH `0.3.0-rc.3`（桌面端走 nightly 通道，升级频繁；升级后按「DSH 升级复检」跑一遍）
+- Windows，当前安装 DSH `0.4.0-alpha.1`（桌面端走 nightly 通道，升级频繁；升级后按「DSH 升级复检」跑一遍）
 - Node.js 24（本机 `D:\Program Files\nodejs\node.exe`）
 - 测试依赖 `@deepseek-ai/schemastery@3.18.5`。不想让 pnpm 联网下载时，可把 junction
   指到任意 3.18.5 副本（例如 `.work\pkg\node_modules\@deepseek-ai\schemastery`）：
@@ -48,7 +49,7 @@ node tests/server.test.mjs
 node tests/client.test.mjs
 # 或
 npm test
-# 安装版 DSH 0.3.0-rc.3 的隔离宿主契约 smoke（不访问用户 profile）
+# 安装版 DSH 0.4.0-alpha.1 的隔离宿主契约 smoke（不访问用户 profile）
 npm run test:runtime
 ```
 
@@ -79,7 +80,7 @@ node .work\lab\mock-server.mjs
 
 桌面端是 nightly 通道，客户端更新频繁。每次 DSH 升级后按这套最小核查（约 10 分钟）：
 
-1. `npm test`：服务端 67 + 版本 5 + 客户端 17 必须全绿。
+1. `npm test`：服务端 73 + 版本 5 + 客户端 19 必须全绿。
 2. 用上面的 devtest 启动 rc.X，跑 `--dump-config`：确认 `- id: auto-retry` 条目、
    config 与 `permissions` 都在，退出码 0。
 3. 打开启动日志里的 `?token=` 地址 → 设置 → 断线重试：卡片能渲染、改档能保存，
@@ -127,9 +128,11 @@ rc.5 → 0.2.2-rc.1 的复检结论：**需要适配**。上游这次不是静�
 
 1. 改 `package.json` 版本号
 2. 跑 `npm test`（服务端 + 版本 + 客户端）
-3. `git add -A && git commit`
+3. 只暂存本任务精确路径并提交，禁止 `git add -A` 混入其他任务文件
 4. `git tag -a vX.Y.Z -m vX.Y.Z && git push origin main vX.Y.Z`
 5. `gh release create vX.Y.Z --title ... --notes ...`
+6. 确认 npm 登录账号 `amer994`、包名 `@amer994/dsh-auto-retry` 后发布；未加作用域的同名包属于他人，禁止覆盖
+7. 共享 Discover 索引在使用统计仓库中；代码先公开并回读，再更新索引的固定 Git SHA，最后推送索引
 
 ## 硬约束
 
@@ -227,6 +230,16 @@ DSH 0.2.2 起插件元数据和设置导航都能带自定义图标，两处走�
 - 触碰 provider 补缺、settings 写入或 HMR 调度时，回归测试必须覆盖 ALS 传播和 revision 冲突。
   真实踩坑：普通 timer/mock mutate 测试全绿，桌面 profile 的 Magpie provider 仍回落到 `(5/5)`；
   过期自动写还可能覆盖用户排队中的手工策略。
+
+## 0.6.11 DSH 0.4 复检（2026-12-24）
+
+- 当前实测 `0.4.0-alpha.1`；三个功能缺口属于本轮审计发现，不保证均由本次升级引入。
+- 账号路由 `llm-deepseek-account` 纳入策略应用与补缺，保持自身 revision CAS、手工策略保护和 HMR ALS 回归。
+- 只读判断包含 `writable:false`；外部 hook（含账号登出）不触发 watchdog 继续，成功后自身 watchdog 仍能恢复。
+- runtime fixture 为 catalog 提供 Context.get；认证使用 connection.authentication 属性；按真实执行器事件选择新旧 payload，成功 stop/tool-calls/max-tokens 不重试。
+- npm 改为自有作用域 `@amer994/dsh-auto-retry`，Host 行和客户端模块使用相同包名；稳定条目 id 和 Config namespace 仍为 `auto-retry`。
+- 安装版隔离 profile 验证旧 `dsh-auto-retry` link 别名与新作用域安装均能解析同一插件；不手改生产 profile、不改变其安装渠道。
+- 当前门禁共 97 项（73+5+19）。仅当前安装版重新实测，声明下限 `>=0.2.2-rc.2` 不变；UI截图、真实模型请求、整机重启仍未验收。
 
 ## 0.6.10 DSH 0.3 适配（2026-12-17）
 

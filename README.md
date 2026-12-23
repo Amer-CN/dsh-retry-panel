@@ -1,4 +1,4 @@
-# dsh-auto-retry
+# @amer994/dsh-auto-retry
 
 > DeepSeek Harness（DSH）插件：设置里一张 **「断线重试」** 卡片。
 > 请求级重试 + 回合级自动继续 + 同轮截断续写 + 压缩吞轮恢复 + 卡住看门狗。
@@ -38,8 +38,8 @@ DSH 自带的 `dsh-llm-retry` 默认只重试 **5 次、总共约 16 秒**（500
 ### 1. 请求级重试（沿用 DSH 自带引擎）
 
 把「耐心」写进每个 provider 的 `retryPolicy`，并显式补上容易漏掉的错误码。
-覆盖两个写入点：`llm-pi-ai` 的每个 provider，以及 DeepSeek 官方 `llm-deepseek`
-命名空间的顶层 `retryPolicy`。
+覆盖三个可选命名空间：`llm-pi-ai` 的每个 provider，以及 DeepSeek API-key
+`llm-deepseek`、账号路由 `llm-deepseek-account` 的顶层 `retryPolicy`。
 
 ```text
 retryableCodes: EMPTY_RESPONSE, MALFORMED_RESPONSE, INVALID_TOOL_ARGUMENTS,
@@ -167,6 +167,28 @@ backoff:        1s 起、60s 封顶、±20% 抖动
 
 ## 安装
 
+> 自 `0.6.11` 起，npm 包名是 **`@amer994/dsh-auto-retry`**。未加作用域的
+> `dsh-auto-retry` 属于另一位作者，不是本仓库发布的包，请勿按该 npm 名称安装。
+> 配置条目仍为 `auto-retry`，不改 API 路由或设置字段。旧的本地 `link:` 别名
+> 已在 DSH `0.4.0-alpha.1` 的隔离加载测试中验证，无需手改生产 profile。
+
+推荐在 DSH 中按 npm 包名安装（发布 `0.6.11` 后可用）：
+
+```sh
+dsh plugin --profile desktop add @amer994/dsh-auto-retry@0.6.11
+```
+
+### 通过「插件 → 发现 → 添加索引源」安装
+
+共享索引与使用统计共用一个入口。添加以下 URL，再搜索「断线重试」或
+`@amer994/dsh-auto-retry`；索引安装固定到代码 commit，而不是跟随 npm latest：
+
+```text
+https://raw.githubusercontent.com/Amer-CN/zcode-usage-stats/main/plugin-market.json
+```
+
+### GitHub 源安装
+
 按 DSH 的 bundle 方式安装（**不要**手写裸 `- id:`，那只覆盖已有条目，会报
 `entry not found` 且整条被跳过）。
 
@@ -184,7 +206,7 @@ pnpm add github:Amer-CN/dsh-retry-panel
       "bundles": [
         "@deepseek-ai/dsh-base",
         "@deepseek-ai/dsh-web-app",
-        "dsh-auto-retry"
+        "@amer994/dsh-auto-retry"
       ]
     }
   }
@@ -203,12 +225,12 @@ dsh plugin --profile desktop add github:Amer-CN/dsh-retry-panel
 
 - **重试策略**：面板保存时先写本插件配置；只有耐心档位变化或上次 provider 应用失败时，
   才 `POST /api/auto-retry/apply`。Host 在独立 HTTP 任务里调用 `settings.mutate`，给
-  `llm-pi-ai` 的 provider 和 `llm-deepseek` 顶层写入 `retryPolicy`。走独立路由是因为在
+   `llm-pi-ai` 的 provider、`llm-deepseek` 与 `llm-deepseek-account` 顶层写入 `retryPolicy`。走独立路由是因为在
   `settings/document-updated` 里再写另一个条目会撞 `HMR transactions cannot be nested`。
 - **自动继续**：监听 `session/event` 的 `turn/end`：
   - `error` 且非永久 → 排定继续
   - `max-tokens` → 跨轮兜底（同轮阶段优先）
-  - `aborted` 且原因是 `hook`（看门狗自己取消）→ 开关打开时排定继续
+   - `aborted` 且 `hook` 原因为 `auto-retry: idle watchdog` → 开关打开时排定继续；账号登出等其他 hook 不续跑
   - 用户手动停止（`reason.kind === 'user'`）→ 永不自动继续
   到期后通过 `agent.followup()` 注入一条 `auto-retry` 来源消息，开新回合。
 - **同轮续写**：记录 `agent/assistant-stream` 最后一个 `finish` 分片的
@@ -216,7 +238,7 @@ dsh plugin --profile desktop add github:Amer-CN/dsh-retry-panel
 - **压缩吞轮**：按回合记录「是否有压缩检查点 / assistant 输出 / 工具调用」，
   `completed` 但只有检查点时判定为吞轮。
 - **看门狗**：`agent/status`、`agent/assistant-stream`、`session/event` 都是活动
-  信号；超时用 `agent.cancel({ kind: 'hook' })` 取消，再交给自动继续层。
+   信号；超时用 `agent.cancel({ kind: 'hook', reason: 'auto-retry: idle watchdog' })` 取消，再交给自动继续层。
 - **熔断**：连续继续次数按会话记录，成功回合清零；人工输入会取消待发并暂停到
   下一次成功回合。
 
@@ -260,7 +282,7 @@ v0.5.1 按 DSH Design System 的官方几何重做了一遍设置卡，不再是
 - **外部服务**：仅 `api.github.com` / `github.com` 的公开 tag 列表，且默认不发起。
 - **失败边界**：路由失败写 logger 告警，不阻断 DSH 启动；provider 策略仅在本次
   描述和所有目标写入均成功时返回应用成功，否则返回 500 并保留客户端重试入口。
-  两个 namespace 是独立 settings 写入，若后一个冲突，第一个已提交的改动不会回滚。
+   各 namespace 是独立 settings 写入，若后一个冲突，前面已提交的改动不会回滚。
 - **Bundle Patch**：只 `insert` 自己的 `auto-retry` 条目，不禁用、替换或遮蔽任何
   `@deepseek-ai/*` 官方组件；权限元数据 `network: true / storage: false`。
 
@@ -268,8 +290,11 @@ v0.5.1 按 DSH Design System 的官方几何重做了一遍设置卡，不再是
 
 ## 兼容
 
+- 当前 `0.6.11`：DSH `0.4.0-alpha.1` 安装版隔离契约验证；服务端 73 + 版本 5 + 客户端 19，共 97 项。
+  修复 `ready + writable:false` 只读设置、账号路由策略覆盖和外部 hook 误续跑；runtime fixture 兼容新旧请求结束事件。
+  声明下限仍为 `>=0.2.2-rc.2`，本轮未对全部旧支持版本重新实测；真实桌面 UI、模型网络请求及整机重启冷恢复未验收。
 - DSH `0.3.0-rc.3`（2026-12 适配；服务端 67 + 版本 5 + 客户端 17 全绿；安装版 WebServer/Connection/ModelController/llm-retry 隔离契约 smoke 通过；真实桌面 UI 与模型请求未测试）
-- 当前 `0.6.10`：适配 WebServer `auth: required` + owner Peer、`modelController.catalog()`，
+- `0.6.10`：适配 WebServer `auth: required` + owner Peer、`modelController.catalog()`，
   新增 `INVALID_TOOL_ARGUMENTS`，并将 open/interrupted 冷恢复交给官方 session-auto-resume。
 - 当前 `0.6.9` 修复 HMR transaction 上下文传播导致的补缺失败，并以 settings revision CAS
   防止旧自动策略覆盖手工配置；namespace 读取/写入不完整时返回失败并保留客户端重试入口。
@@ -333,7 +358,7 @@ npm test
   `settings.section.icon`，渲染设置卡片和导航图标
 - `icon.svg`：插件面板图标（包清单 `icon` 字段）
 - `cordis.patch.yml`：bundle patch，只插入 `auto-retry` 一行
-- `tests/`：离线回归测试（服务端 67 项、版本 5 项、客户端 17 项）；`test:runtime` 另用安装版宿主做隔离 smoke
+- `tests/`：离线回归测试（服务端 73 项、版本 5 项、客户端 19 项）；`test:runtime` 另用安装版宿主做隔离 smoke
 
 没有构建步骤；`lib/*.js` 就是发布产物。
 
