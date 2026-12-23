@@ -1123,6 +1123,94 @@ await test('apply：llm-deepseek 已有 retryPolicy 时不覆盖', async () => {
   assert.equal(calls.mutate[0].ns, 'llm-pi-ai')
 })
 
+await test('apply：仅账号路由时补缺与切档都使用账号 revision', async () => {
+  const rows = [{ ns: 'llm-deepseek-account', revision: 9, value: {} }]
+  const { settings, calls } = makeFakeSettings(rows)
+  const routes = []
+  const services = {
+    webServer: { register(spec) { routes.push(spec); return () => {} } },
+    connection: {},
+  }
+  const { ctx } = makeFakeCtx({ settings, services })
+  await apply(ctx, { patience: 'long' })
+  assert.equal(calls.mutate.length, 1, 'account-only 首装必须补缺')
+  assert.equal(calls.mutate[0].ns, 'llm-deepseek-account')
+  assert.equal(calls.mutate[0].expectedRevision, 9)
+  assert.deepEqual(rows[0].value.retryPolicy, PRESETS.long)
+
+  rows[0].revision = 10
+  rows[0].value.retryPolicy = structuredClone(PRESETS.off)
+  const route = routes.find((entry) => entry.path === '/api/auto-retry/apply')
+  const response = await callRoute(route, route.path, 'POST')
+  assert.equal(response.status, 200, 'account-only 不能报无目标失败')
+  assert.equal(response.body.ok, true)
+  assert.equal(calls.mutate[1].expectedRevision, 10)
+  assert.deepEqual(rows[0].value.retryPolicy, PRESETS.long)
+})
+
+await test('apply：三个 namespace 都以自身 revision 应用档位并保留首次手工策略', async () => {
+  const rows = [
+    { ns: LLM_NS, revision: 2, value: { providers: { mock: { retryPolicy: structuredClone(PRESETS.off) } } } },
+    { ns: 'llm-deepseek', revision: 5, value: { retryPolicy: structuredClone(PRESETS.off) } },
+    { ns: 'llm-deepseek-account', revision: 9, value: { retryPolicy: structuredClone(PRESETS.off) } },
+  ]
+  const { settings, calls } = makeFakeSettings(rows)
+  const routes = []
+  const services = { webServer: { register(spec) { routes.push(spec); return () => {} } }, connection: {} }
+  const { ctx } = makeFakeCtx({ settings, services })
+  await apply(ctx, { patience: 'always' })
+  assert.equal(calls.mutate.length, 0, '首次补缺不覆盖任意 namespace 的手工策略')
+  const route = routes.find((entry) => entry.path === '/api/auto-retry/apply')
+  const response = await callRoute(route, route.path, 'POST')
+  assert.equal(response.status, 200)
+  assert.deepEqual(calls.mutate.map(({ ns, expectedRevision }) => [ns, expectedRevision]), [
+    ['llm-pi-ai', 2], ['llm-deepseek', 5], ['llm-deepseek-account', 9],
+  ])
+  assert.deepEqual(rows[0].value.providers.mock.retryPolicy, PRESETS.always)
+  assert.deepEqual(rows[1].value.retryPolicy, PRESETS.always)
+  assert.deepEqual(rows[2].value.retryPolicy, PRESETS.always)
+  assert.notEqual(rows[1].value.retryPolicy, rows[2].value.retryPolicy, '两个路由不能共享策略引用')
+})
+
+await test('apply：pi-ai 与账号同时缺策略时分别补缺', async () => {
+  const rows = [...llmRow({ mock: {} }), { ns: 'llm-deepseek-account', revision: 6, value: {} }]
+  const { settings, calls } = makeFakeSettings(rows)
+  const { ctx } = makeFakeCtx({ settings })
+  await apply(ctx, { patience: 'long' })
+  assert.deepEqual(calls.mutate.map(({ ns, expectedRevision }) => [ns, expectedRevision]), [
+    ['llm-pi-ai', 0], ['llm-deepseek-account', 6],
+  ])
+  assert.deepEqual(rows[1].value.retryPolicy, PRESETS.long)
+})
+
+await test('apply：账号 revision 冲突不得误报部分成功或覆盖手工值', async () => {
+  const manual = { mode: 'normal', maxRetries: 3 }
+  const rows = [
+    ...llmRow({ mock: { retryPolicy: structuredClone(PRESETS.off) } }),
+    { ns: 'llm-deepseek-account', revision: 9, value: { retryPolicy: structuredClone(PRESETS.off) } },
+  ]
+  const { settings, calls } = makeFakeSettings(rows, {
+    beforeMutate(ns, _ops, expectedRevision) {
+      if (ns !== 'llm-deepseek-account') return
+      assert.equal(expectedRevision, 9)
+      rows[1].revision = 10
+      rows[1].value.retryPolicy = manual
+      throw new Error('account namespace revision conflict')
+    },
+  })
+  const routes = []
+  const services = { webServer: { register(spec) { routes.push(spec); return () => {} } }, connection: {} }
+  const { ctx } = makeFakeCtx({ settings, services })
+  await apply(ctx, { patience: 'long' })
+  const route = routes.find((entry) => entry.path === '/api/auto-retry/apply')
+  const response = await callRoute(route, route.path, 'POST')
+  assert.equal(response.status, 500)
+  assert.equal(response.body.ok, false)
+  assert.equal(calls.mutate.length, 2)
+  assert.deepEqual(rows[0].value.providers.mock.retryPolicy, PRESETS.long)
+  assert.deepEqual(rows[1].value.retryPolicy, manual)
+})
+
 await test('历史计数：插件重载后仍按连续失败上限收手', async () => {
   const events = Array.from({ length: 6 }, () => ({
     type: 'turn/end',
