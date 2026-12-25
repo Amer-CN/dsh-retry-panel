@@ -132,7 +132,7 @@ rc.5 → 0.2.2-rc.1 的复检结论：**需要适配**。上游这次不是静�
 4. `git tag -a vX.Y.Z -m vX.Y.Z && git push origin main vX.Y.Z`
 5. `gh release create vX.Y.Z --title ... --notes ...`
 6. 确认 npm 登录账号 `amer994`、包名 `@amer994/dsh-auto-retry` 后发布；未加作用域的同名包属于他人，禁止覆盖
-7. 共享 Discover 索引在使用统计仓库中；代码先公开并回读，再更新索引的固定 Git SHA，最后推送索引
+7. 个人 Discover 集合索引在 `Amer-CN/dsh-plugins`；代码先公开并回读，再更新集合索引中的固定 Git SHA，最后推送集合仓库
 
 ## 硬约束
 
