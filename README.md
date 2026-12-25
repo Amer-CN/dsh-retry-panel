@@ -181,12 +181,15 @@ dsh plugin --profile desktop add @amer994/dsh-auto-retry@0.6.11
 
 ### 通过「插件 → 发现 → 添加索引源」安装
 
-共享索引与使用统计共用一个入口。添加以下 URL，再搜索「断线重试」或
+Amer-CN 的公开 DSH 插件统一收录在个人插件集合中。添加以下 URL，再搜索「断线重试」或
 `@amer994/dsh-auto-retry`；索引安装固定到代码 commit，而不是跟随 npm latest：
 
 ```text
-https://raw.githubusercontent.com/Amer-CN/zcode-usage-stats/main/plugin-market.json
+https://raw.githubusercontent.com/Amer-CN/dsh-plugins/main/plugin-market.json
 ```
+
+如果以前添加的是 `zcode-usage-stats` 或 `dsh-token-insights` 仓库的旧索引，请在索引源设置中
+改用上述新地址；旧索引继续保留用量洞察，但不再列出断线重试。更换索引源不会卸载已安装的插件。
 
 ### GitHub 源安装
 
