@@ -67,7 +67,7 @@ Expected: all Client tests pass, including the new display metadata contract.
 Run: `npm test`
 Expected: 73 server + 5 version + 20 client tests pass; no test is skipped or weakened.
 
-- [ ] **Step 5: Commit the local metadata change without publishing**
+- [x] **Step 5: Commit the local metadata change without publishing**
 
 Stage only `package.json`, `locale/en.json`, `locale/zh.json`, `tests/client.test.mjs`, `docs/superpowers/specs/2026-12-26-auto-retry-chinese-plugin-title-design.md`, and this plan. Commit the change on the isolated local branch; do not push, tag, release, or change the version.
 
