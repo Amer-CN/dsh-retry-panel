@@ -12,7 +12,7 @@ DeepSeek Harness（DSH）插件：设置里的「断线重试」卡片。
 卡住检测 + 备用模型故障转移 / 推理强度下拉。
 
 - 仓库：https://github.com/Amer-CN/dsh-retry-panel
-- 当前版本：`0.6.11`；npm 包名 `@amer994/dsh-auto-retry`；测试基线：服务端 73 + 版本 5 + 客户端 19，全套用 `npm test`。
+- 当前版本：`0.6.12`；npm 包名 `@amer994/dsh-auto-retry`；测试基线：服务端 73 + 版本 5 + 客户端 20，全套用 `npm test`。
 - License：MIT
 - 无构建步骤：`lib/*.js` 就是发布产物
 
@@ -22,6 +22,7 @@ DeepSeek Harness（DSH）插件：设置里的「断线重试」卡片。
 lib/index.js        Host 侧：Config、retryPolicy 写入、自动继续/看门狗/故障转移/冷扫描
 lib/client.js       浏览器侧：设置卡片 + 设置导航图标（lazy-CJS + 纯内联样式）
 icon.svg            插件面板图标（package.json `icon` 字段）
+locale/             已安装列表和详情使用的中英文展示标题、描述
 cordis.patch.yml    bundle patch，只插入 auto-retry 一行
 tests/              离线回归测试
 assets/             README 截图
@@ -31,7 +32,7 @@ scripts/retro-metrics.ps1 复盘提交与返工热点的可重跑统计脚本
 
 ## 环境
 
-- Windows，当前安装 DSH `0.4.0-alpha.1`（桌面端走 nightly 通道，升级频繁；升级后按「DSH 升级复检」跑一遍）
+- Windows，本版回归宿主 DSH `0.4.0-alpha.2`（桌面端走 nightly 通道，升级频繁；升级后按「DSH 升级复检」跑一遍）
 - Node.js 24（本机 `D:\Program Files\nodejs\node.exe`）
 - 测试依赖 `@deepseek-ai/schemastery@3.18.5`。不想让 pnpm 联网下载时，可把 junction
   指到任意 3.18.5 副本（例如 `.work\pkg\node_modules\@deepseek-ai\schemastery`）：
@@ -49,7 +50,7 @@ node tests/server.test.mjs
 node tests/client.test.mjs
 # 或
 npm test
-# 安装版 DSH 0.4.0-alpha.1 的隔离宿主契约 smoke（不访问用户 profile）
+# 用当前安装版 DSH 跑隔离宿主契约 smoke（不访问用户 profile）
 npm run test:runtime
 ```
 
@@ -80,7 +81,7 @@ node .work\lab\mock-server.mjs
 
 桌面端是 nightly 通道，客户端更新频繁。每次 DSH 升级后按这套最小核查（约 10 分钟）：
 
-1. `npm test`：服务端 73 + 版本 5 + 客户端 19 必须全绿。
+1. `npm test`：服务端 73 + 版本 5 + 客户端 20 必须全绿。
 2. 用上面的 devtest 启动 rc.X，跑 `--dump-config`：确认 `- id: auto-retry` 条目、
    config 与 `permissions` 都在，退出码 0。
 3. 打开启动日志里的 `?token=` 地址 → 设置 → 断线重试：卡片能渲染、改档能保存，
@@ -129,7 +130,7 @@ rc.5 → 0.2.2-rc.1 的复检结论：**需要适配**。上游这次不是静�
 1. 改 `package.json` 版本号
 2. 跑 `npm test`（服务端 + 版本 + 客户端）
 3. 只暂存本任务精确路径并提交，禁止 `git add -A` 混入其他任务文件
-4. `git tag -a vX.Y.Z -m vX.Y.Z && git push origin main vX.Y.Z`
+4. 确认远端 `main` 可快进，再以验证过的完整代码 SHA 创建 annotated `vX.Y.Z` tag 并推送该提交到远端 `main`；从隔离树发版时不要推本地 canonical 的 `main` 引用。
 5. `gh release create vX.Y.Z --title ... --notes ...`
 6. 确认 npm 登录账号 `amer994`、包名 `@amer994/dsh-auto-retry` 后发布；未加作用域的同名包属于他人，禁止覆盖
 7. 个人 Discover 集合索引在 `Amer-CN/dsh-plugins`；代码先公开并回读，再更新集合索引中的固定 Git SHA，最后推送集合仓库

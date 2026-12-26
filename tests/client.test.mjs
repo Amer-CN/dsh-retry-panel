@@ -10,6 +10,7 @@
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -32,16 +33,15 @@ const CARD_INTRO = '模型限流或网络断开时，DSH 会自动重试，不�
 test('插件展示 metadata：导出中英文标题', () => {
   const pkg = JSON.parse(readFileSync(join(HERE, '..', 'package.json'), 'utf8'))
   assert.equal(pkg.name, '@amer994/dsh-auto-retry', '安装包名保持稳定')
-  assert.equal(pkg.version, '0.6.11', '本机展示修复不 bump release version')
-  assert.equal(pkg.exports['./locale/*.json'], './locale/*.json', 'app-boot 可解析包导出的 locale')
   assert.ok(pkg.files.includes('locale'), 'locale 随包文件一起可用')
 
-  const en = JSON.parse(readFileSync(join(HERE, '..', 'locale', 'en.json'), 'utf8'))
-  const zh = JSON.parse(readFileSync(join(HERE, '..', 'locale', 'zh.json'), 'utf8'))
-  assert.equal(en.meta.title, 'Auto retry')
-  assert.ok(en.meta.description.trim().length > 0)
-  assert.equal(zh.meta.title, '断线重试')
-  assert.ok(zh.meta.description.trim().length > 0)
+  const require = createRequire(import.meta.url)
+  for (const [locale, title] of [['en', 'Auto retry'], ['zh', '断线重试']]) {
+    const file = require.resolve(`@amer994/dsh-auto-retry/locale/${locale}.json`)
+    const { meta } = JSON.parse(readFileSync(file, 'utf8'))
+    assert.equal(meta.title, title)
+    assert.ok(typeof meta.description === 'string' && meta.description.trim().length > 0)
+  }
 })
 
 /**

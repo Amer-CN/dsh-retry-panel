@@ -173,10 +173,10 @@ backoff:        1s 起、60s 封顶、±20% 抖动
 > npm 作用域名已用 DSH `0.4.0-alpha.1` 隔离 profile/runtime 解析表核对，解析出的 Host
 > 入口也可导入；这不是另一套 Loader、Client registry 或生产桌面 profile 的完整加载验收。
 
-在 DSH 中按自有 npm 包名安装 `0.6.11`：
+在 DSH 中按自有 npm 包名安装 `0.6.12`：
 
 ```sh
-dsh plugin --profile desktop add @amer994/dsh-auto-retry@0.6.11
+dsh plugin --profile desktop add @amer994/dsh-auto-retry@0.6.12
 ```
 
 ### 通过「插件 → 发现 → 添加索引源」安装
@@ -294,7 +294,8 @@ v0.5.1 按 DSH Design System 的官方几何重做了一遍设置卡，不再是
 
 ## 兼容
 
-- 当前 `0.6.11`：DSH `0.4.0-alpha.1` 安装版隔离契约验证；服务端 73 + 版本 5 + 客户端 19，共 97 项。
+- `0.6.12`：已安装插件列表与详情支持中英文标题（「断线重试」/ `Auto retry`）和描述，不改变插件身份、配置或重试逻辑。声明下限 `>=0.2.2-rc.2` 不变；本次回归使用 DSH `0.4.0-alpha.2`，未重新测试所有旧宿主。[发布说明](docs/releases/v0.6.12.md)
+- `0.6.11`：DSH `0.4.0-alpha.1` 安装版隔离契约验证；服务端 73 + 版本 5 + 客户端 19，共 97 项。
   修复 `ready + writable:false` 只读设置、账号路由策略覆盖和外部 hook 误续跑；runtime fixture 兼容新旧请求结束事件。
   声明下限仍为 `>=0.2.2-rc.2`，本轮未对全部旧支持版本重新实测；真实桌面 UI、模型网络请求及整机重启冷恢复未验收。
 - DSH `0.3.0-rc.3`（2026-12 适配；服务端 67 + 版本 5 + 客户端 17 全绿；安装版 WebServer/Connection/ModelController/llm-retry 隔离契约 smoke 通过；真实桌面 UI 与模型请求未测试）
@@ -361,8 +362,9 @@ npm test
 - `lib/client.js`：浏览器侧。lazy-CJS 模块壳，注册 `settings.section` 与
   `settings.section.icon`，渲染设置卡片和导航图标
 - `icon.svg`：插件面板图标（包清单 `icon` 字段）
+- `locale/`：包导出的中英文展示标题和描述
 - `cordis.patch.yml`：bundle patch，只插入 `auto-retry` 一行
-- `tests/`：离线回归测试（服务端 73 项、版本 5 项、客户端 19 项）；`test:runtime` 另用安装版宿主做隔离 smoke
+- `tests/`：离线回归测试（服务端 73 项、版本 5 项、客户端 20 项）；`test:runtime` 另用安装版宿主做隔离 smoke
 
 没有构建步骤；`lib/*.js` 就是发布产物。
 
