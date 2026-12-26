@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "断线重试",
+    "description": "为 DeepSeek Harness 配置请求重试、自动继续、模型故障转移与中断会话恢复。"
+  }
+}

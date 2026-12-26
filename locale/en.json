@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Auto retry",
+    "description": "Configure request retries, automatic continuation, model failover, and interrupted-session recovery for DeepSeek Harness."
+  }
+}
