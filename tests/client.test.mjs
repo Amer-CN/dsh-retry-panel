@@ -9,6 +9,7 @@
  * 保存成功/失败的提示和只读分支。
  */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
@@ -394,7 +395,7 @@ test('导航图标：SVG 跟随宿主尺寸与字色，缺省 16px', () => {
   assert.equal(fallback.props.width, 16, '缺省按 16px 渲染')
 })
 
-test('插件面板图标：package.json 声明 icon.svg 且满足宿主解析条件', () => {
+test('插件面板图标：发布透明蓝色箭头且满足宿主解析条件', () => {
   const pkg = JSON.parse(readFileSync(join(HERE, '..', 'package.json'), 'utf8'))
   assert.equal(pkg.icon, './icon.svg', '宿主从包清单的 icon 字段解析')
   assert.equal(pkg.exports['./icon'], './icon.svg', '保留 <specifier>/icon 回退')
@@ -403,7 +404,15 @@ test('插件面板图标：package.json 声明 icon.svg 且满足宿主解析条
   const svg = readFileSync(join(HERE, '..', 'icon.svg'), 'utf8')
   assert.ok(Buffer.byteLength(svg) <= 256 * 1024, '宿主限制 256 KiB')
   assert.match(svg, /^<svg[\s>]/)
-  assert.match(svg, /viewBox="0 0 64 64"/)
+  assert.match(svg, /viewBox="0 0 36 36"/)
+  assert.match(svg, /width="36" height="36"/)
+  assert.match(svg, /fill="none"/)
+  assert.doesNotMatch(svg, /<rect\b|#16202b/i, '不带旧版深色背景块')
+  assert.equal(
+    createHash('sha256').update(svg.replace(/\r\n/g, '\n')).digest('hex'),
+    'db4fda396a4ba94557fd57c40058f7cde541b56adc69147eceacecba0970f5fe',
+    '包图标必须是已确认并用于 Discover 的透明蓝色箭头',
+  )
 })
 
 test('卡片文案：标题、一行说明、四档顺序与底部小字', () => {

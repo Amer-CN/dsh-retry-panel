@@ -1,7 +1,7 @@
 # dsh-auto-retry 项目说明
 
-canonical 目录是 `F:\AIXM\DSH-Plugins\dsh-auto-retry`，也是桌面端 DSH 实际加载的插件目录；
-其 `.worktrees/` 下的隔离工作树并非现役加载源。修改先隔离验证，再合入 canonical。
+canonical 源码目录是 `F:\AIXM\DSH-Plugins\dsh-auto-retry`，不是当前 Desktop 的实际加载源；
+Desktop 使用 profile 内的 registry 安装，`.worktrees/` 也是隔离开发副本。修改先隔离验证，不把 checkout 变化当作安装已更新。
 以后维护、修复、升级请直接把这个文件夹作为项目打开，不要在
 `F:\AIXM\PC-GL` 里开会话；PC-GL 只是早期临时工作区。
 
@@ -12,7 +12,7 @@ DeepSeek Harness（DSH）插件：设置里的「断线重试」卡片。
 卡住检测 + 备用模型故障转移 / 推理强度下拉。
 
 - 仓库：https://github.com/Amer-CN/dsh-retry-panel
-- 当前版本：`0.6.12`；npm 包名 `@amer994/dsh-auto-retry`；测试基线：服务端 73 + 版本 5 + 客户端 20，全套用 `npm test`。
+- 当前版本：`0.6.13`；npm 包名 `@amer994/dsh-auto-retry`；测试基线：服务端 73 + 版本 5 + 客户端 20，全套用 `npm test`。
 - License：MIT
 - 无构建步骤：`lib/*.js` 就是发布产物
 
@@ -32,7 +32,7 @@ scripts/retro-metrics.ps1 复盘提交与返工热点的可重跑统计脚本
 
 ## 环境
 
-- Windows，本版回归宿主 DSH `0.4.0-alpha.2`（桌面端走 nightly 通道，升级频繁；升级后按「DSH 升级复检」跑一遍）
+- Windows，当前工作环境 DSH `0.4.0-rc.1`（桌面端走 nightly 通道，升级频繁；升级后按「DSH 升级复检」跑一遍）
 - Node.js 24（本机 `D:\Program Files\nodejs\node.exe`）
 - 测试依赖 `@deepseek-ai/schemastery@3.18.5`。不想让 pnpm 联网下载时，可把 junction
   指到任意 3.18.5 副本（例如 `.work\pkg\node_modules\@deepseek-ai\schemastery`）：
@@ -121,9 +121,9 @@ rc.5 → 0.2.2-rc.1 的复检结论：**需要适配**。上游这次不是静�
 
 `C:\Users\Admin\.dsh\profiles\desktop` 里：
 
-- `package.json` 的 `dsh.profile.bundles` 含 `dsh-auto-retry`
-- 依赖是 `"dsh-auto-retry": "link:F:/AIXM/DSH-Plugins/dsh-auto-retry"`
-- 改完 `lib/*.js` 后桌面端会热重载；客户端界面按 `F12 → Ctrl+R` 重载
+- `package.json` 的 `dsh.profile.bundles` 使用正式包名 `@amer994/dsh-auto-retry`。
+- 2026-12-27 已从源码 link 切到 registry 精确版本；安装版本以该 profile 清单、lockfile、workspace 和实际包共同核对，不以本源码版本推断。
+- registry 原位升级走 Plugin Manager 的版本更新/HMR 流程，不强装占用中的 `node_modules`。Web 当前未安装重试插件，不因 Desktop 更新而新增。
 
 ## 发布
 
@@ -182,7 +182,7 @@ Web 搜索、窗口拖拽等其余项均不涉及本插件。结论：**无需�
 
 兼容性发布：`0.6.5`（2026-11-14；仅版本与文档更新，功能代码与 0.6.4 相同）。
 
-## 0.6.4 图标（插件面板 + 设置导航）
+## 0.6.13 图标（插件面板 + 设置导航）
 
 DSH 0.2.2 起插件元数据和设置导航都能带自定义图标，两处走的是**两套不同机制**：
 
@@ -194,9 +194,9 @@ DSH 0.2.2 起插件元数据和设置导航都能带自定义图标，两处走�
   `id` 必须与 `settings.section` 的 `id` 一致（本插件是 `auto-retry`），
   宿主按 id 对齐后传给组件 `{ size, active }`。DSH 0.2.1 没有这个座位时，
   按 usage-stats 的兼容写法 `ctx.slots.inject()` 的回调不会执行，旧宿主仍只显示默认齿轮。
-- 两处图形刻意不同：插件面板是深色圆角底 + 蓝色循环箭头 + 绿色闪电（`icon.svg`）；
+- 两处图形刻意不同：插件面板自 0.6.13 起是透明蓝色渐变循环箭头（`icon.svg`），与个人 Discover 图稿一致；
   设置导航是 24 视框、`currentColor`、2px 描边的纯线性循环箭头，与官方导航同视觉重量。
-- 测试 44 + 13（新增导航图标和包元数据 2 项）。
+- 旧版 0.6.12 及以前的正式包仍带深色圆角底，重装旧版不会替换图标。客户端图标测试同时核对宿主元数据入口、透明图稿和确认过的原始素材；设置导航图标保持不变。
 
 ## 0.6.3 适配项（DSH 0.2.2-rc.1）
 
